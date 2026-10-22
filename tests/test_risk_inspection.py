@@ -141,5 +141,28 @@ class TestRiskInspectionTimestamps(unittest.IsolatedAsyncioTestCase):
             await self.inspect_quietly()
 
 
+
+    async def test_wait_connected_failure_closes_api(self):
+        account = self.api.metatrader_account_api.get_account.return_value
+        account.wait_connected.side_effect = RuntimeError("connection failed")
+
+        with self.assertRaisesRegex(RuntimeError, "connection failed"):
+            await self.inspect_quietly()
+
+        account.get_rpc_connection.assert_not_called()
+        self.api.close.assert_called_once()
+
+    async def test_synchronization_failure_closes_connection_and_api(self):
+        self.connection.wait_synchronized.side_effect = TimeoutError(
+            "synchronization timed out"
+        )
+
+        with self.assertRaisesRegex(TimeoutError, "synchronization timed out"):
+            await self.inspect_quietly()
+
+        self.connection.get_account_information.assert_not_awaited()
+        self.connection.close.assert_awaited_once()
+        self.api.close.assert_called_once()
+
 if __name__ == "__main__":
     unittest.main()
