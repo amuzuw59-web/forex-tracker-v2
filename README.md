@@ -3,7 +3,7 @@
 A Python Flask API for forex market data and technical signal analysis.
 
 ## Features
-- XAUUSD market analysis
+- EURUSD market analysis
 - EMA, RSI, and ATR indicators
 - MetaApi market-data integration
 - Flask API with a health endpoint
@@ -74,3 +74,17 @@ For Vite projects, VITE_API_BASE_URL is a common convention.
 
 Passing tests does not guarantee current market data or profitable trades.
 Keep automatic trading and order submission disabled during deployment and testing.
+
+## REA Static MQL5 Analyzer
+
+REA performs heuristic, read-only analysis of MQL5 `.mq5` source files. It identifies potential indicator calls, event handlers, trade calls, risk-related terms, simple conditions, and selected indicator-buffer flows.
+
+Run an analysis:
+
+    .venv/bin/python -m backend.rea.cli rea_demo/sample.mq5
+
+Save a JSON report:
+
+    .venv/bin/python -m backend.rea.cli rea_demo/sample.mq5 --output /tmp/rea-sample-report.json
+
+REA does not execute or compile EA source, connect to MetaTrader, or submit orders. Findings are heuristic and may be incomplete or inaccurate; they do not prove runtime behavior, profitability, or execution safety. Review important findings independently. REA does not change the project's trading-safety settings.
