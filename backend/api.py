@@ -17,6 +17,12 @@ from backend.backtester import run_backtest
 
 app = Flask(__name__)
 
+from backend.dashboard_auth import register_dashboard_routes
+
+app.config["SECRET_KEY"] = os.getenv("DASHBOARD_SECRET_KEY") or None
+app.config["DASHBOARD_PASSWORD_HASH"] = os.getenv("DASHBOARD_PASSWORD_HASH", "")
+register_dashboard_routes(app)
+
 
 @app.get("/")
 def home():
@@ -53,6 +59,15 @@ _demo_proposals_lock = threading.Lock()
 
 def _demo_request_authenticated():
     expected_token = os.getenv("DEMO_EXECUTION_API_TOKEN", "")
+    provided_token = request.headers.get("Authorization", "")
+    return bool(
+        expected_token
+        and hmac.compare_digest(provided_token, f"Bearer {expected_token}")
+    )
+
+
+def _signal_request_authenticated():
+    expected_token = os.getenv("SIGNAL_API_TOKEN", "").strip()
     provided_token = request.headers.get("Authorization", "")
     return bool(
         expected_token
@@ -214,6 +229,15 @@ def simulation_backtest():
 
 @app.get("/api/signal")
 def signal():
+    if not os.getenv("SIGNAL_API_TOKEN", "").strip():
+        return jsonify({
+            "status": "error",
+            "error": "Signal API access is not configured.",
+        }), 503
+
+    if not _signal_request_authenticated():
+        return jsonify({"error": "Unauthorized."}), 401
+
     try:
         # Tests bypass the cache so mocked data remains isolated per test.
         if app.testing:

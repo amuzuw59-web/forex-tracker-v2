@@ -11,6 +11,14 @@ class TestAPI(unittest.TestCase):
     def setUp(self):
         app.config["TESTING"] = True
         self.client = app.test_client()
+        self.signal_token_env = patch.dict(
+            "os.environ", {"SIGNAL_API_TOKEN": "test-only-signal-token"}
+        )
+        self.signal_token_env.start()
+        self.addCleanup(self.signal_token_env.stop)
+        self.signal_headers = {
+            "Authorization": "Bearer test-only-signal-token"
+        }
 
     def test_home_endpoint(self):
         response = self.client.get("/")
@@ -27,6 +35,24 @@ class TestAPI(unittest.TestCase):
         data = response.get_json()
         self.assertEqual(data["status"], "ok")
         self.assertFalse(data["automatic_trading"])
+
+    def test_signal_endpoint_requires_authentication(self):
+        response = self.client.get("/api/signal")
+        self.assertEqual(response.status_code, 401)
+
+    def test_signal_endpoint_rejects_invalid_token(self):
+        response = self.client.get(
+            "/api/signal",
+            headers={"Authorization": "Bearer incorrect-token"},
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_signal_endpoint_unconfigured_returns_503(self):
+        import os
+        with patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("SIGNAL_API_TOKEN", None)
+            response = self.client.get("/api/signal")
+        self.assertEqual(response.status_code, 503)
 
     @patch("backend.api.analyze_candles")
     @patch("backend.api.get_candles")
@@ -46,7 +72,7 @@ class TestAPI(unittest.TestCase):
             "trading_enabled": False,
         }
 
-        response = self.client.get("/api/signal")
+        response = self.client.get("/api/signal", headers=self.signal_headers)
 
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
@@ -64,7 +90,7 @@ class TestAPI(unittest.TestCase):
             "Latest closed candle is stale"
         )
 
-        response = self.client.get("/api/signal")
+        response = self.client.get("/api/signal", headers=self.signal_headers)
 
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.get_json()["status"], "error")

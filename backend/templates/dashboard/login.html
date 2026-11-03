@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Dashboard Login</title>
+    <link rel="stylesheet"
+          href="{{ url_for('dashboard_auth.static', filename='dashboard.css') }}">
+</head>
+<body>
+    <main class="login-container">
+        <section class="login-card">
+            <h1>Forex Tracker</h1>
+            <p class="subtitle">Secure dashboard access</p>
+
+            {% with messages = get_flashed_messages(with_categories=true) %}
+                {% for category, message in messages %}
+                    <p class="error-message">{{ message }}</p>
+                {% endfor %}
+            {% endwith %}
+
+            <form method="POST" action="{{ url_for('dashboard_auth.login') }}">
+                <input type="hidden" name="csrf_token"
+                       value="{{ csrf_token }}">
+
+                <label for="password">Dashboard password</label>
+                <input
+                    id="password"
+                    name="password"
+                    type="password"
+                    autocomplete="current-password"
+                    required
+                    autofocus
+                >
+
+                <button type="submit">Sign in</button>
+            </form>
+
+            <p class="security-note">Protected access. Unauthorized access is prohibited.</p>
+        </section>
+    </main>
+</body>
+</html>

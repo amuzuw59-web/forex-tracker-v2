@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Forex Tracker Dashboard</title>
+    <link rel="stylesheet"
+          href="{{ url_for('dashboard_auth.static', filename='dashboard.css') }}">
+</head>
+<body>
+    <main class="dashboard-container">
+        <header class="dashboard-header">
+            <div>
+                <h1>Forex Tracker</h1>
+                <p class="subtitle">Secure monitoring dashboard</p>
+            </div>
+
+            <form method="POST"
+                  action="{{ url_for('dashboard_auth.logout') }}">
+                <input type="hidden" name="csrf_token"
+                       value="{{ session['csrf_token'] }}">
+                <button type="submit" class="logout-button">Sign out</button>
+            </form>
+        </header>
+
+        <section class="dashboard-card">
+            <h2>Dashboard access</h2>
+            <p>Your password-protected dashboard session is active.</p>
+        </section>
+
+        <section class="dashboard-card">
+            <h2>System monitoring</h2>
+            <p>Use the existing API to inspect system and signal information.</p>
+            <a href="/health">Health status</a>
+            <p>Signal API access requires a separate API token.</p>
+        </section>
+
+        <section class="notice">
+            <strong>Trading safety</strong>
+            <p>Dashboard access does not enable automatic trading or authorize order submission.</p>
+        </section>
+    </main>
+</body>
+</html>
