@@ -4,6 +4,7 @@ No order is submitted unless every safety check passes and the
 execution kill switch is explicitly enabled.
 """
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -377,6 +378,7 @@ async def execute_demo_signal(signal, candle_id, candle_time, manual_confirmatio
     api = MetaApi(token)
     connection = None
     execution_lock_file = None
+    submission_boundary_entered = False
 
     try:
         account = await api.metatrader_account_api.get_account(account_id)
@@ -585,6 +587,7 @@ async def execute_demo_signal(signal, candle_id, candle_time, manual_confirmatio
                 "automatic_order_submitted": False,
             }
 
+        submission_boundary_entered = True
         submission = await submit_signal_once(
             connection,
             symbol=symbol,
@@ -609,22 +612,59 @@ async def execute_demo_signal(signal, candle_id, candle_time, manual_confirmatio
             **risk,
             "candle_id": str(candle_id),
             "freshness": freshness,
-            "submission_attempted": submission_status != "blocked",
+            "submission_attempted": submission.get(
+                "submission_attempted",
+                submission_status != "blocked",
+            ),
+            "submission_may_have_reached_broker": submission.get(
+                "submission_may_have_reached_broker",
+                submission_status != "blocked",
+            ),
+            "automatic_retry": submission.get("automatic_retry", False),
             "automatic_order_submitted": (
                 submission_status in verified_statuses
             ),
-            "broker_state_verified": (
-                submission_status in verified_statuses
+            "broker_state_verified": submission.get(
+                "broker_state_verified",
+                submission_status in verified_statuses,
             ),
-            "open_position_verified": (
-                submission_status == "verified_position"
+            "open_position_verified": submission.get(
+                "open_position_verified",
+                submission_status == "verified_position",
             ),
+            "order_verified": submission.get(
+                "order_verified",
+                submission_status == "verified_order",
+            ),
+            "partial_fill_detected": submission_status == "partial_fill",
         }
 
     except Exception as exc:
+        if submission_boundary_entered:
+            return {
+                "status": "uncertain",
+                "reason": (
+                    "Execution failed after entering the submission boundary. "
+                    "The broker may have received the request; check broker "
+                    "orders and positions manually. Do not retry automatically. "
+                    f"Error: {type(exc).__name__}: {exc}"
+                ),
+                "submission_attempted": True,
+                "submission_may_have_reached_broker": True,
+                "automatic_retry": False,
+                "automatic_order_submitted": False,
+                "broker_state_verified": False,
+                "open_position_verified": False,
+                "order_verified": False,
+            }
+
         return {
             "status": "blocked",
             "reason": f"Execution validation failed: {type(exc).__name__}: {exc}",
+            "submission_attempted": False,
+            "submission_may_have_reached_broker": False,
+            "automatic_retry": False,
+            "automatic_order_submitted": False,
         }
 
     finally:
@@ -633,11 +673,17 @@ async def execute_demo_signal(signal, candle_id, candle_time, manual_confirmatio
                 await release_account_execution_lock(execution_lock_file)
             except Exception:
                 # Do not mask the execution result with a cleanup exception.
-                pass
+                logging.getLogger(__name__).warning(
+                    "Failed to release account execution lock during cleanup.",
+                    exc_info=True,
+                )
 
         if connection is not None:
             try:
                 await connection.close()
             except Exception:
-                pass
+                logging.getLogger(__name__).warning(
+                    "Failed to close MetaApi connection during cleanup.",
+                    exc_info=True,
+                )
         api.close()

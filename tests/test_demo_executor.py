@@ -259,6 +259,120 @@ class TestDemoExecutorSafety(unittest.IsolatedAsyncioTestCase):
         meta_api.assert_not_called()
 
 
+    async def test_exception_after_submission_boundary_is_uncertain(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        config = {
+            "trading": {
+                "enabled": True,
+                "require_demo_account": True,
+                "require_manual_confirmation": True,
+                "max_open_positions": 1,
+                "max_risk_percent": 0.5,
+                "submission_enabled": True,
+                "monetary_risk_independently_verified": True,
+            },
+            "market": {"symbol": "XAUUSD", "timeframe": "5m"},
+            "data": {"max_candle_age_minutes": {"5m": 20}},
+        }
+
+        candle_id = "test-boundary-exception"
+        candle_time = datetime.now(timezone.utc).isoformat()
+
+        risk = calculate_volume_from_tick_value(
+            equity=10000.0,
+            entry_price=4200.1,
+            stop_loss=4190.0,
+            tick_size=0.01,
+            loss_tick_value=1.0,
+            risk_percent=0.5,
+            min_volume=0.01,
+            max_volume=100.0,
+            volume_step=0.01,
+            contract_size=100.0,
+        )
+        expected_proposal = {
+            "symbol": "XAUUSD",
+            "signal": "BUY",
+            "candle_id": candle_id,
+            "entry_price": 4200.1,
+            "stop_loss": 4190.0,
+            "take_profit": 4220.0,
+            "volume": risk["volume"],
+            "estimated_loss": risk["estimated_loss"],
+            "maximum_allowed_loss": risk["maximum_allowed_loss"],
+            "risk_percent": risk["risk_percent"],
+        }
+
+        connection = MagicMock()
+        connection.connect = AsyncMock()
+        connection.wait_synchronized = AsyncMock()
+        connection.get_account_information = AsyncMock(return_value={
+            "type": "ACCOUNT_TRADE_MODE_DEMO",
+            "tradeAllowed": True,
+            "investorMode": False,
+            "equity": 10000.0,
+        })
+        connection.get_symbol_specification = AsyncMock(return_value={
+            "tickSize": 0.01,
+            "contractSize": 100.0,
+            "minVolume": 0.01,
+            "maxVolume": 100.0,
+            "volumeStep": 0.01,
+        })
+        connection.get_symbol_price = AsyncMock(return_value={
+            "time": datetime.now(timezone.utc).isoformat(),
+            "bid": 4200.0,
+            "ask": 4200.1,
+            "lossTickValue": 1.0,
+        })
+        connection.get_positions = AsyncMock(return_value=[])
+        connection.get_orders = AsyncMock(return_value=[])
+        connection.close = AsyncMock()
+
+        account = MagicMock()
+        account.get_rpc_connection.return_value = connection
+        account_api = MagicMock()
+        account_api.get_account = AsyncMock(return_value=account)
+        api = MagicMock()
+        api.metatrader_account_api = account_api
+
+        with (
+            patch("backend.demo_executor.load_config", return_value=config),
+            patch("backend.demo_executor.MetaApi", return_value=api),
+            patch.dict("os.environ", {
+                "METAAPI_TOKEN": "test-token",
+                "METAAPI_ACCOUNT_ID": "test-account",
+            }),
+            patch(
+                "backend.demo_executor.submit_signal_once",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("simulated boundary failure"),
+            ) as submit,
+        ):
+            result = await execute_demo_signal(
+                {
+                    "signal": "BUY",
+                    "stop_loss": 4190.0,
+                    "take_profit": 4220.0,
+                },
+                candle_id,
+                candle_time,
+                manual_confirmation=True,
+                expected_proposal=expected_proposal,
+            )
+
+        self.assertEqual(result["status"], "uncertain")
+        self.assertTrue(result["submission_attempted"])
+        self.assertTrue(result["submission_may_have_reached_broker"])
+        self.assertFalse(result["automatic_retry"])
+        self.assertFalse(result["automatic_order_submitted"])
+        self.assertFalse(result["broker_state_verified"])
+        self.assertIn("may have received", result["reason"])
+        submit.assert_awaited_once()
+        connection.close.assert_awaited_once()
+        api.close.assert_called_once()
+
     async def test_submission_disabled_after_successful_validation(self):
         from unittest.mock import AsyncMock, MagicMock
 

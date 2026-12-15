@@ -3,19 +3,35 @@
 import asyncio
 import json
 import logging
-import os
 from logging.handlers import RotatingFileHandler
 import signal
 from datetime import datetime, timezone
 from pathlib import Path
 
+from backend.db_config import database_is_configured
 from backend.analysis import analyze_candles
 from backend.data_provider import get_candles
+from backend.intelligence.event_bus import Event, event_bus
+from backend.intelligence.indicator_consensus import register_indicator_consensus
+from backend.intelligence.strategy_evaluator import register_strategy_evaluator
+from backend.intelligence.event_store import (
+    initialize_event_store,
+    append_intelligence_event,
+    load_recent_intelligence_events,
+)
+from backend.monitor_control import (
+    initialize_monitor_control,
+    get_monitor_control_state,
+    update_worker_status,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = BASE_DIR / "backend" / "config.json"
 STOP_EVENT = None
 STOP_LOOP = None
+_indicator_consensus_subscription_id = None
+_strategy_evaluator_subscription_id = None
+_intelligence_persistence_subscription_id = None
 
 LOG_DIR = BASE_DIR / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -42,7 +58,7 @@ if not any(
             "%(asctime)s %(levelname)s %(name)s %(message)s"
         )
     )
-    file_handler._forex_monitor_file_handler = True
+    setattr(file_handler, "_forex_monitor_file_handler", True)
     root_logger.addHandler(file_handler)
 
 logger = logging.getLogger("forex-monitor")
@@ -144,14 +160,110 @@ def append_history(history_path, record, max_entries):
 
 def _database_history_enabled():
     """Return whether PostgreSQL history storage is configured."""
-    return bool(os.environ.get("DATABASE_URL", "").strip())
+    return database_is_configured()
+
+
+def _publish_indicator_event(
+    symbol, timeframe, candle_time, candle_id, result
+):
+    """Publish saved indicator results for research subscribers."""
+    payload = {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "candle_time": str(candle_time),
+        "candle_id": candle_id,
+        "ema20": float(result["ema20"]),
+        "ema50": float(result["ema50"]),
+        "rsi14": float(result["rsi14"]),
+        "atr14": float(result["atr14"]),
+        "signal": result.get("signal", "UNKNOWN"),
+    }
+
+    try:
+        event_bus.publish("indicator.updated", payload)
+        logger.info("Indicator event published: %s", candle_id)
+        return True
+    except Exception:
+        logger.exception(
+            "Indicator event publication failed: %s", candle_id
+        )
+        return False
+
+
+def _persist_intelligence_event(event):
+    """Persist research events without interrupting the monitor."""
+    try:
+        if event.event_type not in {
+            "indicator.updated",
+            "indicator.consensus",
+            "strategy.evaluated",
+        }:
+            return
+
+        inserted = append_intelligence_event(event)
+
+        if inserted:
+            logger.info(
+                "Intelligence event persisted: type=%s id=%s",
+                event.event_type,
+                event.event_id,
+            )
+        else:
+            logger.info(
+                "Intelligence event already exists: id=%s",
+                event.event_id,
+            )
+
+    except Exception:
+        logger.exception(
+            "Intelligence event persistence failed: type=%s id=%s",
+            getattr(event, "event_type", "UNKNOWN"),
+            getattr(event, "event_id", "UNKNOWN"),
+        )
+
+
+def _restore_intelligence_history(rows):
+    """Restore persisted research events without republishing them."""
+    restored_events = []
+
+    for row in reversed(rows):
+        if not isinstance(row, dict) or row.get("research_only") is not True:
+            continue
+
+        restored_events.append(
+            Event(
+                event_id=row["event_id"],
+                event_type=row["event_type"],
+                timestamp=row["created_at"],
+                payload=row["payload"],
+            )
+        )
+
+    restored_count = event_bus.restore_history(restored_events)
+
+    logger.info(
+        "Restored %s historical intelligence events.",
+        restored_count,
+    )
+    return restored_count
 
 
 async def monitor():
 
     global STOP_EVENT, STOP_LOOP
+    global _indicator_consensus_subscription_id
+    global _strategy_evaluator_subscription_id
+    global _intelligence_persistence_subscription_id
     STOP_EVENT = asyncio.Event()
     STOP_LOOP = asyncio.get_running_loop()
+
+    if _indicator_consensus_subscription_id is None:
+        _indicator_consensus_subscription_id = register_indicator_consensus()
+        logger.info("Indicator consensus subscriber registered.")
+
+    if _strategy_evaluator_subscription_id is None:
+        _strategy_evaluator_subscription_id = register_strategy_evaluator()
+        logger.info("Strategy evaluator subscriber registered.")
     config = load_config()
     market = config["market"]
     timeframe = market["timeframe"]
@@ -167,6 +279,12 @@ async def monitor():
     )
     history_path = get_history_path(config)
     use_database = _database_history_enabled()
+    control_enabled = use_database
+
+    if control_enabled:
+        await asyncio.to_thread(initialize_monitor_control)
+        await asyncio.to_thread(update_worker_status, "starting")
+        logger.info("Shared PostgreSQL monitor controls are enabled.")
 
     if use_database:
         from backend.history_store import (
@@ -177,6 +295,31 @@ async def monitor():
         # If PostgreSQL is configured but unavailable, do not silently
         # fall back to temporary local-only persistence.
         await asyncio.to_thread(initialize_history_store)
+        await asyncio.to_thread(initialize_event_store)
+
+        persisted_events = await asyncio.to_thread(
+            load_recent_intelligence_events,
+            500,
+        )
+
+        restored_count = _restore_intelligence_history(
+            persisted_events
+        )
+
+        logger.info("PostgreSQL intelligence event storage is enabled.")
+
+        if _intelligence_persistence_subscription_id is None:
+            _intelligence_persistence_subscription_id = event_bus.subscribe(
+                "*",
+                _persist_intelligence_event,
+            )
+            logger.info("Intelligence event persistence subscriber registered.")
+
+        if database_is_configured():
+            from backend.paper_trading import initialize_paper_store
+            await asyncio.to_thread(initialize_paper_store)
+            logger.info("PostgreSQL paper-trade storage is enabled.")
+
         last_processed_candle = await asyncio.to_thread(
             load_database_last_candle,
             configured_symbol,
@@ -207,6 +350,61 @@ async def monitor():
     )
 
     while not STOP_EVENT.is_set():
+        if control_enabled:
+            try:
+                control = await asyncio.to_thread(
+                    get_monitor_control_state
+                )
+
+                if control["desired_state"] == "paused":
+                    await asyncio.to_thread(
+                        update_worker_status, "paused"
+                    )
+                    logger.info(
+                        "Monitor paused by dashboard; no market data fetched."
+                    )
+
+                    try:
+                        await asyncio.wait_for(
+                            STOP_EVENT.wait(),
+                            timeout=poll_seconds,
+                        )
+                    except asyncio.TimeoutError:
+                        pass
+
+                    continue
+
+                await asyncio.to_thread(
+                    update_worker_status, "running"
+                )
+
+            except Exception as exc:
+                logger.exception(
+                    "Monitor control check failed; "
+                    "market-data polling is blocked."
+                )
+
+                try:
+                    await asyncio.to_thread(
+                        update_worker_status,
+                        "error",
+                        type(exc).__name__,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Could not update monitor error status."
+                    )
+
+                try:
+                    await asyncio.wait_for(
+                        STOP_EVENT.wait(),
+                        timeout=poll_seconds,
+                    )
+                except asyncio.TimeoutError:
+                    pass
+
+                continue
+
         try:
             symbol, returned_timeframe, candles = await asyncio.to_thread(
                 get_candles
@@ -225,6 +423,28 @@ async def monitor():
                 candle_id = (
                     f"{symbol}:{returned_timeframe}:{candle_time}"
                 )
+
+                if use_database:
+                    try:
+                        from backend.paper_trading import (
+                            update_open_paper_trades,
+                        )
+                        evaluated = await asyncio.to_thread(
+                            update_open_paper_trades,
+                            symbol,
+                            returned_timeframe,
+                            candles,
+                        )
+                        if evaluated:
+                            logger.info(
+                                "Paper positions evaluated: %s",
+                                evaluated,
+                            )
+                    except Exception:
+                        logger.exception(
+                            "Paper-trade evaluation failed; "
+                            "signal monitoring will continue."
+                        )
 
                 if candle_id == last_processed_candle:
                     logger.info(
@@ -288,6 +508,14 @@ async def monitor():
 
                     last_processed_candle = candle_id
 
+                    _publish_indicator_event(
+                        symbol,
+                        returned_timeframe,
+                        candle_time,
+                        candle_id,
+                        result,
+                    )
+
                     logger.info(
                         "Signal saved: symbol=%s timeframe=%s "
                         "candle=%s signal=%s",
@@ -315,6 +543,16 @@ async def monitor():
             )
         except asyncio.TimeoutError:
             pass
+
+    if control_enabled:
+        try:
+            await asyncio.to_thread(
+                update_worker_status, "stopped"
+            )
+        except Exception:
+            logger.exception(
+                "Could not record the worker shutdown status."
+            )
 
     logger.info("Read-only monitor stopped.")
 

@@ -38,6 +38,22 @@ def validate_trade_response(response):
 
     pair = (numeric_code, string_code.strip())
 
+    if pair == (10010, "TRADE_RETCODE_DONE_PARTIAL"):
+        return {
+            "status": "partial_fill",
+            "numeric_code": numeric_code,
+            "string_code": string_code.strip(),
+            "order_id": response.get("orderId"),
+            "position_id": response.get("positionId"),
+            "message": str(response.get("message", "")),
+            "note": (
+                "The broker reported a partial fill. Reconcile broker "
+                "orders and positions; never resubmit the remainder "
+                "automatically."
+            ),
+            "automatic_retry": False,
+        }
+
     if pair in SUCCESS_CODE_PAIRS:
         return {
             "status": "response_success",

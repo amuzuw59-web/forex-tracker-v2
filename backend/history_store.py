@@ -1,10 +1,10 @@
 """PostgreSQL-backed persistent storage for read-only signal history."""
 
 import json
-import os
 from datetime import datetime
 
 import psycopg
+from backend.db_config import get_database_url
 from psycopg.types.json import Jsonb
 
 
@@ -12,10 +12,7 @@ TABLE_NAME = "forex_signal_history"
 
 
 def _database_url():
-    url = os.environ.get("DATABASE_URL", "").strip()
-    if not url:
-        raise RuntimeError("DATABASE_URL is not configured")
-    return url
+    return get_database_url()
 
 
 def initialize_history_store():

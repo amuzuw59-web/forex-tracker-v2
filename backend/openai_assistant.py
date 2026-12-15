@@ -4,6 +4,9 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
+MAX_RESPONSE_CHARS = 5000
+
+
 def ask_assistant(message):
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not api_key:
@@ -37,8 +40,9 @@ def ask_assistant(message):
     )
 
     try:
-        with urlopen(request, timeout=30) as response:
-            result = json.loads(response.read().decode("utf-8"))
+        with urlopen(request, timeout=30) as response:  # nosec B310 - fixed HTTPS-only OpenAI endpoint
+            raw_response = response.read()
+        result = json.loads(raw_response.decode("utf-8"))
     except HTTPError as exc:
         if exc.code in (401, 403):
             raise RuntimeError("OpenAI authentication or access failed.") from None
@@ -49,13 +53,46 @@ def ask_assistant(message):
         ) from None
     except (URLError, TimeoutError):
         raise RuntimeError("Could not reach the OpenAI API.") from None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise RuntimeError("OpenAI returned an invalid response.") from None
 
-    for item in result.get("output", []):
-        if item.get("type") == "message":
-            for content in item.get("content", []):
-                if content.get("type") == "output_text":
-                    answer = content.get("text", "").strip()
-                    if answer:
-                        return answer
+    if not isinstance(result, dict):
+        raise RuntimeError("OpenAI returned an invalid response.")
+
+    status = result.get("status")
+    if status is not None and status != "completed":
+        raise RuntimeError("OpenAI response was not completed.")
+
+    output = result.get("output")
+    if not isinstance(output, list):
+        raise RuntimeError("OpenAI returned an invalid response.")
+
+    for item in output:
+        if not isinstance(item, dict):
+            raise RuntimeError("OpenAI returned an invalid response.")
+
+        if item.get("type") != "message":
+            continue
+
+        content_items = item.get("content")
+        if not isinstance(content_items, list):
+            raise RuntimeError("OpenAI returned an invalid response.")
+
+        for content in content_items:
+            if not isinstance(content, dict):
+                raise RuntimeError("OpenAI returned an invalid response.")
+
+            if content.get("type") == "output_text":
+                answer = content.get("text")
+                if not isinstance(answer, str):
+                    raise RuntimeError("OpenAI returned invalid assistant text.")
+
+                answer = answer.strip()
+                if not answer:
+                    continue
+                if len(answer) > MAX_RESPONSE_CHARS:
+                    raise RuntimeError("OpenAI response exceeded the size limit.")
+
+                return answer
 
     raise RuntimeError("OpenAI returned no assistant text.")

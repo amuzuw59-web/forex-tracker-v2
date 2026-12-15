@@ -5,6 +5,8 @@ import hmac
 import threading
 import time
 from datetime import datetime, timezone
+from logging import Logger
+from typing import cast
 
 from flask import Flask, jsonify, request
 
@@ -16,6 +18,7 @@ from backend.signal_identity import make_signal_identity
 from backend.backtester import run_backtest
 
 app = Flask(__name__)
+logger = cast(Logger, app.logger)
 
 from backend.dashboard_auth import register_dashboard_routes
 
@@ -90,7 +93,7 @@ def _build_signal_payload():
     build_started = time.monotonic()
     fetch_started = time.monotonic()
     symbol, timeframe, candles = get_candles()
-    app.logger.info(
+    logger.info(
         "[TIMING] signal get_candles: %.2fs",
         time.monotonic() - fetch_started,
     )
@@ -101,7 +104,7 @@ def _build_signal_payload():
     freshness = validate_signal_freshness(latest_candle_time, timeframe)
     analysis_started = time.monotonic()
     result = analyze_candles(candles)
-    app.logger.info(
+    logger.info(
         "[TIMING] signal analyze_candles: %.2fs",
         time.monotonic() - analysis_started,
     )
@@ -112,7 +115,7 @@ def _build_signal_payload():
             candles, symbol=symbol, timeframe=timeframe
         )
     except Exception:
-        app.logger.exception("Candlestick tracker analysis failed")
+        logger.exception("Candlestick tracker analysis failed")
         candlestick_tracker = {
             "status": "unavailable",
             "symbol": symbol,
@@ -122,7 +125,7 @@ def _build_signal_payload():
             "order_execution_enabled": False,
         }
 
-    app.logger.info(
+    logger.info(
         "[TIMING] signal build total: %.2fs",
         time.monotonic() - build_started,
     )
@@ -140,6 +143,10 @@ def _build_signal_payload():
     }
 
 
+from backend.assistant_limits import (
+    AssistantLimitError,
+    assistant_usage_limiter,
+)
 from backend.openai_assistant import ask_assistant
 
 
@@ -167,13 +174,26 @@ def assistant():
     if len(message) > 2000:
         return jsonify({"error": "Message exceeds 2000 characters."}), 413
 
+    clean_message = message.strip()
+    estimated_tokens = len(clean_message.encode("utf-8")) + 350
+
     try:
-        answer = ask_assistant(message.strip())
+        assistant_usage_limiter.check_and_record(estimated_tokens)
+    except AssistantLimitError as exc:
+        return jsonify({
+            "status": "error",
+            "error": str(exc),
+        }), 429
+
+    try:
+        answer = ask_assistant(clean_message)
         return jsonify({"status": "ok", "answer": answer}), 200
     except RuntimeError as exc:
         return jsonify({"status": "error", "error": str(exc)}), 503
-    except Exception:
-        app.logger.exception("AI assistant request failed")
+    except Exception as exc:
+        logger.error(
+            "AI assistant request failed (%s)", type(exc).__name__
+        )
         return jsonify({
             "status": "error",
             "error": "Assistant temporarily unavailable."
@@ -219,7 +239,7 @@ def simulation_backtest():
             "automatic_order_submitted": False,
         }), 400
     except Exception:
-        app.logger.exception("Historical simulation failed")
+        logger.exception("Historical simulation failed")
         return jsonify({
             "status": "error",
             "message": "Historical simulation is temporarily unavailable.",
@@ -261,7 +281,7 @@ def signal():
 
         return jsonify(payload)
     except Exception:
-        app.logger.exception("Signal endpoint failed")
+        logger.exception("Signal endpoint failed")
         return jsonify({
             "status": "error",
             "message": "Market signal is temporarily unavailable.",
@@ -352,7 +372,7 @@ def create_demo_proposal():
         }), 200
 
     except Exception:
-        app.logger.exception("Demo proposal creation failed")
+        logger.exception("Demo proposal creation failed")
         return jsonify({
             "status": "error",
             "reason": "Unable to prepare a demo trade proposal.",
@@ -525,14 +545,17 @@ def execute_demo():
             **result,
             "proposal_id": proposal_id,
             "automatic_order_submitted": verified,
-            "broker_state_verified": verified,
-            "open_position_verified": (
-                submission_status == "verified_position"
+            "broker_state_verified": result.get(
+                "broker_state_verified", verified
+            ),
+            "open_position_verified": result.get(
+                "open_position_verified",
+                submission_status == "verified_position",
             ),
         }), (200 if verified else 409)
 
     except Exception:
-        app.logger.exception("Approved demo execution was blocked")
+        logger.exception("Approved demo execution was blocked")
         return jsonify({
             "status": "blocked",
             "reason": (

@@ -35,7 +35,7 @@ async def fetch_candles():
         )
 
     market, data_config = load_market_config()
-    symbol = market.get("symbol", "XAUUSD")
+    symbol = market.get("symbol", "EURUSD")
     timeframe = market.get("timeframe", "5m")
     candle_count = int(market.get("candle_count", 100))
 
@@ -72,7 +72,7 @@ async def fetch_candles():
         stage_started = time.monotonic()
         candles = await asyncio.wait_for(
             account.get_historical_candles(
-                symbol, timeframe, None, candle_count
+                symbol, timeframe, limit=candle_count
             ),
             timeout=18,
         )

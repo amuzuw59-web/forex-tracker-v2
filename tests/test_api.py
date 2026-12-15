@@ -65,7 +65,7 @@ class TestAPI(unittest.TestCase):
             "close": [4105.0],
         })
 
-        mock_get_candles.return_value = ("XAUUSD", "5m", candles)
+        mock_get_candles.return_value = ("EURUSD", "5m", candles)
         mock_analyze.return_value = {
             "signal": "HOLD",
             "reason": "API test",
@@ -76,7 +76,7 @@ class TestAPI(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
-        self.assertEqual(data["symbol"], "XAUUSD")
+        self.assertEqual(data["symbol"], "EURUSD")
         self.assertEqual(data["timeframe"], "5m")
         self.assertFalse(data["automatic_trading"])
         self.assertIn("candlestick_tracker", data)
@@ -170,7 +170,7 @@ class TestAPI(unittest.TestCase):
             "low": [4090.0],
             "close": [4105.0],
         })
-        mock_get_candles.return_value = ("XAUUSD", "5m", candles)
+        mock_get_candles.return_value = ("EURUSD", "5m", candles)
         mock_analyze.return_value = {
             "signal": "BUY",
             "reason": "API safety test",
@@ -202,7 +202,7 @@ class TestAPI(unittest.TestCase):
 
     @patch("backend.api.get_candles")
     def test_demo_execute_handles_missing_market_data(self, mock_get_candles):
-        mock_get_candles.return_value = ("XAUUSD", "5m", pd.DataFrame())
+        mock_get_candles.return_value = ("EURUSD", "5m", pd.DataFrame())
 
         with patch.dict(
             "os.environ",
@@ -245,7 +245,7 @@ class TestAPI(unittest.TestCase):
         candle_time = pd.Timestamp.now(tz="UTC").floor("5min").isoformat()
         mock_build_payload.return_value = {
             "status": "ok",
-            "symbol": "XAUUSD",
+            "symbol": "EURUSD",
             "timeframe": "5m",
             "latest_candle": candle_time,
             "signal": {
@@ -284,7 +284,7 @@ class TestAPI(unittest.TestCase):
         self.assertTrue(data["approval_required"])
         self.assertFalse(data["automatic_order_submitted"])
         self.assertTrue(data["proposal"]["proposal_id"])
-        self.assertEqual(data["proposal"]["symbol"], "XAUUSD")
+        self.assertEqual(data["proposal"]["symbol"], "EURUSD")
         self.assertEqual(data["proposal"]["volume"], 0.01)
         mock_execute.assert_awaited_once()
 
@@ -407,11 +407,11 @@ class TestAPI(unittest.TestCase):
             "created_at": time.monotonic(),
             "approved": True,
             "execution_claimed": False,
-            "symbol": "XAUUSD",
+            "symbol": "EURUSD",
             "timeframe": "5m",
             "signal": "BUY",
             "candle_time": "2026-10-15T10:00:00+00:00",
-            "candle_id": "XAUUSD|5m|2026-10-15T10:00:00+00:00",
+            "candle_id": "EURUSD|5m|2026-10-15T10:00:00+00:00",
             "entry_price": 4100.0,
             "stop_loss": 4090.0,
             "take_profit": 4120.0,
@@ -482,11 +482,11 @@ class TestAPI(unittest.TestCase):
 
         candle_time = "2026-10-15T10:00:00+00:00"
         candle_id = api_module.make_signal_identity(
-            "XAUUSD", "5m", candle_time
+            "EURUSD", "5m", candle_time
         )
         mock_build_payload.return_value = {
             "status": "ok",
-            "symbol": "XAUUSD",
+            "symbol": "EURUSD",
             "timeframe": "5m",
             "latest_candle": candle_time,
             "signal": {
@@ -501,22 +501,59 @@ class TestAPI(unittest.TestCase):
         }
 
         cases = (
-            ("verified_position", True, True),
-            ("verified_order", True, False),
+            (
+                "verified_position", "verified_position",
+                True, True, True, 200, {},
+            ),
+            (
+                "verified_order", "verified_order",
+                True, True, False, 200, {},
+            ),
+            (
+                "partial_fill_verified", "partial_fill",
+                False, True, True, 409,
+                {
+                    "broker_state_verified": True,
+                    "open_position_verified": True,
+                    "order_verified": True,
+                },
+            ),
+            (
+                "partial_fill_unverified", "partial_fill",
+                False, False, False, 409,
+                {
+                    "broker_state_verified": False,
+                    "open_position_verified": False,
+                    "order_verified": False,
+                },
+            ),
+            (
+                "uncertain", "uncertain",
+                False, False, False, 409,
+                {
+                    "broker_state_verified": False,
+                    "open_position_verified": False,
+                    "order_verified": False,
+                },
+            ),
         )
 
         with patch.dict("os.environ", {
             "DEMO_EXECUTION_API_ENABLED": "true",
             "DEMO_EXECUTION_API_TOKEN": "test-only-secret",
         }):
-            for status, broker_verified, position_verified in cases:
-                proposal_id = "test-response-" + status
+            for (
+                case_id, status, automatic_submitted,
+                broker_verified, position_verified,
+                expected_http, metadata,
+            ) in cases:
+                proposal_id = "test-response-" + case_id
                 proposal = {
                     "proposal_id": proposal_id,
                     "created_at": time.monotonic(),
                     "approved": True,
                     "execution_claimed": False,
-                    "symbol": "XAUUSD",
+                    "symbol": "EURUSD",
                     "timeframe": "5m",
                     "signal": "BUY",
                     "candle_time": candle_time,
@@ -535,7 +572,10 @@ class TestAPI(unittest.TestCase):
 
                 try:
                     mock_execute.reset_mock()
-                    mock_execute.return_value = {"status": status}
+                    mock_execute.return_value = {
+                        "status": status,
+                        **metadata,
+                    }
 
                     response = self.client.post(
                         "/api/demo/execute",
@@ -543,11 +583,12 @@ class TestAPI(unittest.TestCase):
                         json={"proposal_id": proposal_id},
                     )
 
-                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.status_code, expected_http)
                     data = response.get_json()
                     self.assertEqual(data["status"], status)
                     self.assertEqual(
-                        data["automatic_order_submitted"], broker_verified
+                        data["automatic_order_submitted"],
+                        automatic_submitted,
                     )
                     self.assertEqual(
                         data["broker_state_verified"], broker_verified
@@ -581,7 +622,7 @@ class TestSimulationAPI(unittest.TestCase):
         with patch.dict("os.environ", {"SIMULATION_API_ENABLED": "true"}):
             with patch(
                 "backend.api.get_candles",
-                return_value=("XAUUSD", "5m", candles),
+                return_value=("EURUSD", "5m", candles),
             ):
                 with patch("backend.api.run_backtest", return_value=result):
                     response = app.test_client().post(
@@ -590,7 +631,7 @@ class TestSimulationAPI(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
-        self.assertEqual(data["symbol"], "XAUUSD")
+        self.assertEqual(data["symbol"], "EURUSD")
         self.assertEqual(data["timeframe"], "5m")
         self.assertEqual(data["trades_count"], 3)
         self.assertTrue(data["simulation_only"])
@@ -601,7 +642,7 @@ class TestSimulationAPI(unittest.TestCase):
         with patch.dict("os.environ", {"SIMULATION_API_ENABLED": "true"}):
             with patch(
                 "backend.api.get_candles",
-                return_value=("XAUUSD", "5m", pd.DataFrame()),
+                return_value=("EURUSD", "5m", pd.DataFrame()),
             ):
                 response = app.test_client().post(
                     "/api/simulation/backtest"
@@ -618,7 +659,7 @@ class TestSimulationAPI(unittest.TestCase):
         with patch.dict("os.environ", {"SIMULATION_API_ENABLED": "true"}):
             with patch(
                 "backend.api.get_candles",
-                return_value=("XAUUSD", "5m", candles),
+                return_value=("EURUSD", "5m", candles),
             ):
                 with patch(
                     "backend.api.run_backtest",
@@ -639,7 +680,7 @@ class TestSimulationAPI(unittest.TestCase):
         with patch.dict("os.environ", {"SIMULATION_API_ENABLED": "true"}):
             with patch(
                 "backend.api.get_candles",
-                return_value=("XAUUSD", "5m", candles),
+                return_value=("EURUSD", "5m", candles),
             ):
                 with patch(
                     "backend.api.run_backtest",

@@ -15,6 +15,21 @@ class TestTradeResponse(unittest.TestCase):
         self.assertEqual(result["status"], "response_success")
         self.assertEqual(result["order_id"], "123")
 
+    def test_partial_fill_has_distinct_status(self):
+        result = validate_trade_response({
+            "numericCode": 10010,
+            "stringCode": "TRADE_RETCODE_DONE_PARTIAL",
+            "message": "Partially filled",
+            "orderId": "partial-order-1",
+            "positionId": "partial-position-1",
+        })
+
+        self.assertEqual(result["status"], "partial_fill")
+        self.assertEqual(result["order_id"], "partial-order-1")
+        self.assertEqual(result["position_id"], "partial-position-1")
+        self.assertFalse(result["automatic_retry"])
+        self.assertIn("partial fill", result["note"].lower())
+
     def test_rejected_order_response(self):
         result = validate_trade_response({
             "numericCode": 10006,

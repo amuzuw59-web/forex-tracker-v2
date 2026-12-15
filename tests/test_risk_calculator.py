@@ -138,5 +138,50 @@ class TestRiskCalculator(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_risk_limit(float("nan"), 1000, 0.5)
 
+
+    def test_eurusd_buy_stop_loss_one_pip(self):
+        # Illustrative broker tick value: $1 per tick per lot.
+        loss = estimate_price_movement_loss(
+            entry_price=1.12204,
+            stop_loss=1.12194,
+            tick_size=0.00001,
+            tick_value_per_lot=1.00,
+            volume=0.01,
+        )
+        self.assertAlmostEqual(loss, 0.10, places=6)
+
+    def test_eurusd_sell_stop_loss_one_pip(self):
+        loss = estimate_price_movement_loss(
+            entry_price=1.12204,
+            stop_loss=1.12214,
+            tick_size=0.00001,
+            tick_value_per_lot=1.00,
+            volume=0.01,
+        )
+        self.assertAlmostEqual(loss, 0.10, places=6)
+
+    def test_eurusd_tick_value_and_contract_estimates_agree(self):
+        entry = 1.12204
+        stop = 1.12194
+        volume = 0.01
+
+        tick_estimate = estimate_price_movement_loss(
+            entry_price=entry,
+            stop_loss=stop,
+            tick_size=0.00001,
+            tick_value_per_lot=1.00,
+            volume=volume,
+        )
+        contract_estimate = estimate_contract_price_movement_loss(
+            entry_price=entry,
+            stop_loss=stop,
+            contract_size=100000,
+            volume=volume,
+        )
+
+        self.assertAlmostEqual(tick_estimate, 0.10, places=6)
+        self.assertAlmostEqual(contract_estimate, 0.10, places=6)
+        self.assertAlmostEqual(tick_estimate, contract_estimate, places=6)
+
 if __name__ == "__main__":
     unittest.main()

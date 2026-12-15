@@ -10,6 +10,8 @@ services:
         sync: false
       - key: METAAPI_ACCOUNT_ID
         sync: false
+      - key: EXTERNAL_DATABASE_URL
+        sync: false
 
   - type: worker
     name: forex-signal-tracker-worker
@@ -20,4 +22,6 @@ services:
       - key: METAAPI_TOKEN
         sync: false
       - key: METAAPI_ACCOUNT_ID
+        sync: false
+      - key: EXTERNAL_DATABASE_URL
         sync: false

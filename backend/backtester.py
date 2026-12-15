@@ -8,6 +8,132 @@ from backend.analysis import calculate_indicators, load_config, validate_candles
 
 
 
+
+
+def _calculate_cost_scenario(trades, settings):
+    """Estimate spread/slippage scenarios separately from gross backtest results."""
+    if not isinstance(settings, dict):
+        raise ValueError("Backtest cost settings must be an object.")
+
+    unavailable = {
+        "cost_scenario_available": False,
+        "estimated_transaction_cost_r": None,
+        "estimated_profit_r": None,
+        "estimated_profit_factor": None,
+        "estimated_max_drawdown_r": None,
+        "cost_scenario_assumptions": None,
+        "net_performance_unavailable_reason":
+            "Transaction costs are not modelled.",
+    }
+
+    spread = settings.get("spread_pips")
+    slippage = settings.get("slippage_pips_per_execution")
+    if spread is None or slippage is None:
+        return unavailable
+
+    try:
+        pip_size = float(settings["pip_size"])
+        spread = float(spread)
+        slippage = float(slippage)
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Invalid backtest cost assumptions.") from exc
+
+    if not all(math.isfinite(v) for v in (pip_size, spread, slippage)):
+        raise ValueError("Cost assumptions must be finite.")
+    if pip_size <= 0 or spread < 0 or slippage < 0:
+        raise ValueError(
+            "Pip size must be positive; spread and slippage cannot be negative."
+        )
+
+    # Assumptions: one spread charge per round trip, slippage per execution.
+    price_cost = (spread + 2.0 * slippage) * pip_size
+    if not math.isfinite(price_cost) or price_cost < 0:
+        raise ValueError("Estimated transaction cost must be finite and non-negative.")
+
+    estimated_results = []
+    total_cost_r = 0.0
+
+    for trade in trades:
+        try:
+            entry = float(trade["entry_price"])
+            stop = float(trade["stop_loss"])
+            gross_r = float(trade["r_multiple"])
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Invalid trade data for cost estimation.") from exc
+
+        stop_distance = abs(entry - stop)
+        if (
+            not math.isfinite(entry)
+            or not math.isfinite(stop)
+            or entry <= 0
+            or stop <= 0
+            or not math.isfinite(stop_distance)
+            or not math.isfinite(gross_r)
+            or stop_distance <= 0
+        ):
+            raise ValueError("Trade prices, risk distance, and R must be valid.")
+
+        cost_r = price_cost / stop_distance
+        net_r = gross_r - cost_r
+
+        if not math.isfinite(cost_r) or not math.isfinite(net_r):
+            raise ValueError("Estimated trade cost and result must be finite.")
+
+        total_cost_r += cost_r
+        if not math.isfinite(total_cost_r):
+            raise ValueError("Cumulative transaction cost overflowed.")
+
+        estimated_results.append(net_r)
+
+    estimated_profit = sum(estimated_results)
+    winning_r = sum(r for r in estimated_results if r > 0)
+    losing_r = abs(sum(r for r in estimated_results if r < 0))
+
+    if not all(math.isfinite(v) for v in (
+        estimated_profit, winning_r, losing_r
+    )):
+        raise ValueError("Aggregated cost-scenario results must be finite.")
+
+    if losing_r > 0:
+        pf = winning_r / losing_r
+        if not math.isfinite(pf):
+            raise ValueError("Estimated profit factor overflowed.")
+    elif winning_r > 0:
+        pf = None
+    else:
+        pf = 0.0
+
+    equity = peak = max_drawdown = 0.0
+    for r in estimated_results:
+        equity += r
+        if not math.isfinite(equity):
+            raise ValueError("Estimated equity curve overflowed.")
+        peak = max(peak, equity)
+        drawdown = peak - equity
+        if not math.isfinite(drawdown):
+            raise ValueError("Estimated drawdown overflowed.")
+        max_drawdown = max(max_drawdown, drawdown)
+
+    return {
+        "cost_scenario_available": True,
+        "estimated_transaction_cost_r": round(total_cost_r, 4),
+        "estimated_profit_r": round(estimated_profit, 4),
+        "estimated_profit_factor": round(pf, 4) if pf is not None else None,
+        "estimated_max_drawdown_r": round(max_drawdown, 4),
+        "cost_scenario_assumptions": {
+            "pip_size": pip_size,
+            "spread_pips_per_round_trip": spread,
+            "slippage_pips_per_execution": slippage,
+            "commission_included": False,
+            "swaps_included": False,
+            "historical_bid_ask_verified": False,
+        },
+        "net_performance_unavailable_reason": (
+            "Scenario estimates include assumed spread and slippage only. "
+            "Commission, swaps, and historical bid/ask effects are unverified."
+        ),
+    }
+
 def evaluate_trade_exit(side, open_price, high, low, stop_price, target_price):
     """Evaluate stop-loss and take-profit levels for one candle."""
     values = (open_price, high, low, stop_price, target_price)
@@ -185,7 +311,7 @@ def run_backtest(candles):
                 break
 
         # Do not invent an exit if the historical data ends first.
-        if exit_price is None:
+        if exit_price is None or exit_index is None:
             incomplete_trades_count += 1
             break
 
@@ -240,10 +366,12 @@ def run_backtest(candles):
     else:
         profit_factor = 0.0
 
+    cost_scenario = _calculate_cost_scenario(trades, config.get("backtest", {}))
     count = len(trades)
 
     return {
         "status": "ok",
+        "performance_basis": "gross_before_costs",
         "symbol": config["market"]["symbol"],
         "timeframe": config["market"]["timeframe"],
         "trades_count": count,
@@ -253,15 +381,34 @@ def run_backtest(candles):
         "win_rate_percent": (
             round(len(winners) / count * 100, 2) if count else 0.0
         ),
-        "net_profit_r": round(equity_r, 4),
+        # Gross results exclude spread, commission, slippage and swaps.
+        "gross_net_r": round(equity_r, 4),
         "gross_profit_r": round(gross_profit_r, 4),
         "gross_loss_r": round(gross_loss_r, 4),
+        "gross_profit_factor": (
+            round(profit_factor, 4)
+            if profit_factor is not None
+            else None
+        ),
+        "gross_max_drawdown_r": round(max_drawdown_r, 4),
+
+        # Compatibility aliases: these are gross, NOT verified net metrics.
+        "net_profit_r": round(equity_r, 4),
         "profit_factor": (
             round(profit_factor, 4)
             if profit_factor is not None
             else None
         ),
         "max_drawdown_r": round(max_drawdown_r, 4),
+        "net_profit_r_verified": False,
+        "net_performance_available": False,
+        **cost_scenario,
+        "net_performance_unavailable_reason": (
+            cost_scenario["net_performance_unavailable_reason"]
+            if cost_scenario["cost_scenario_available"]
+            else "Transaction costs are not modelled."
+        ),
+        "costs_included": False,
         "monetary_results_available": False,
         "trading_enabled": False,
         "trades": trades,

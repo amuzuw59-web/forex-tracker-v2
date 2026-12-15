@@ -1,23 +1,35 @@
-"""Read-only MetaApi XAUUSD risk inspection.
+"""Read-only MetaApi risk inspection for the configured market.
 
 This script never submits, modifies, or closes orders.
 Theoretical calculations do not authorize trading.
 """
 
 import asyncio
+import json
 from datetime import datetime, timezone
 import math
 import os
 from pathlib import Path
+from typing import TypeGuard
 
 from dotenv import load_dotenv
 from metaapi_cloud_sdk import MetaApi
+from metaapi_cloud_sdk.metaapi.models import MarginOrder
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+CONFIG_PATH = BASE_DIR / "backend" / "config.json"
+
+def configured_symbol():
+    with CONFIG_PATH.open("r", encoding="utf-8") as file:
+        config = json.load(file)
+    symbol = config.get("market", {}).get("symbol")
+    if not isinstance(symbol, str) or not symbol.strip():
+        raise RuntimeError("Risk inspection denied: market symbol is missing.")
+    return symbol.strip()
 load_dotenv(BASE_DIR / ".env")
 
 
-def valid_positive_number(value):
+def valid_positive_number(value: object) -> TypeGuard[int | float]:
     """Return True only for finite positive numeric values."""
     return (
         not isinstance(value, bool)
@@ -40,6 +52,7 @@ async def inspect_risk_data():
             "MetaApi credentials are missing. Check your .env configuration."
         )
 
+    symbol = configured_symbol()
     api = MetaApi(token)
     connection = None
 
@@ -55,7 +68,7 @@ async def inspect_risk_data():
         await connection.wait_synchronized(timeout_in_seconds=30)
 
         info = await connection.get_account_information()
-        quote = await connection.get_symbol_price("XAUUSD")
+        quote = await connection.get_symbol_price(symbol)
 
         # Use MetaApi server time as the reference for quote freshness.
         server_time_data = await connection.get_server_time()
@@ -96,7 +109,7 @@ async def inspect_risk_data():
                 f"server time is {quote_age:.1f}s; maximum permitted age is 60s."
             )
 
-        spec = await connection.get_symbol_specification("XAUUSD")
+        spec = await connection.get_symbol_specification(symbol)
 
         equity = info.get("equity")
         currency = info.get("currency")
@@ -113,7 +126,7 @@ async def inspect_risk_data():
         min_volume = spec.get("minVolume")
         volume_step = spec.get("volumeStep")
 
-        print("READ-ONLY XAUUSD RISK INSPECTION")
+        print(f"READ-ONLY {symbol} RISK INSPECTION")
         print("================================")
         print("Account type:", info.get("type"))
         print("Account currency:", currency)
@@ -136,9 +149,10 @@ async def inspect_risk_data():
 
         print("\nHYPOTHETICAL RISK COMPARISON — NOT TRADE AUTHORIZATION")
 
-        price_move = 1.00
+        # Ten broker ticks: one pip for standard five-digit EURUSD pricing.
+        price_move = tick_size * 10 if main_values_are_valid(tick_size) else None
 
-        if main_values_are_valid(contract_size, min_volume):
+        if main_values_are_valid(contract_size, min_volume, price_move):
             contract_loss = price_move * contract_size * min_volume
             print("Price movement:", price_move)
             print("Illustrative volume:", min_volume)
@@ -147,7 +161,7 @@ async def inspect_risk_data():
             contract_loss = None
             print("Contract-size estimate unavailable: invalid inputs.")
 
-        if main_values_are_valid(tick_size, loss_tick_value, min_volume):
+        if main_values_are_valid(price_move, tick_size, loss_tick_value, min_volume):
             tick_count = price_move / tick_size
             tick_loss = tick_count * loss_tick_value * min_volume
 
@@ -179,12 +193,13 @@ async def inspect_risk_data():
         print("\nHYPOTHETICAL MARGIN CHECK — NO ORDER SUBMITTED")
 
         if (
-            main_values_are_valid(ask, min_volume)
-            and main_values_are_valid(free_margin)
+            valid_positive_number(ask)
+            and valid_positive_number(min_volume)
+            and valid_positive_number(free_margin)
         ):
             try:
-                margin_order = {
-                    "symbol": "XAUUSD",
+                margin_order: MarginOrder = {
+                    "symbol": symbol,
                     "type": "ORDER_TYPE_BUY",
                     "volume": float(min_volume),
                     "openPrice": float(ask),
@@ -200,7 +215,7 @@ async def inspect_risk_data():
                     isinstance(required_margin, (int, float))
                     and not isinstance(required_margin, bool)
                     and math.isfinite(required_margin)
-                    and required_margin >= 0
+                    and required_margin > 0
                 ):
                     print("Hypothetical volume:", min_volume)
                     print("Required margin:", required_margin, currency)

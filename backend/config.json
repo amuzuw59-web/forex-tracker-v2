@@ -1,6 +1,6 @@
 {
   "market": {
-    "symbol": "XAUUSD",
+    "symbol": "EURUSD",
     "timeframe": "5m",
     "candle_count": 100
   },
@@ -41,5 +41,10 @@
     "poll_seconds": 60,
     "signal_history_file": "data/signal_history.jsonl",
     "max_history_entries": 5000
+  },
+  "backtest": {
+    "pip_size": 0.0001,
+    "spread_pips": null,
+    "slippage_pips_per_execution": null
   }
 }

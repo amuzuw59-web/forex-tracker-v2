@@ -73,6 +73,54 @@ class TestBacktesterPerformance(unittest.TestCase):
         self.assertEqual(result["profit_factor"], 4.0)
         self.assertEqual(result["max_drawdown_r"], 1.0)
 
+        # Report labels must distinguish gross results from verified net results.
+        self.assertEqual(result["performance_basis"], "gross_before_costs")
+        self.assertFalse(result["net_profit_r_verified"])
+        self.assertFalse(result["net_performance_available"])
+        self.assertFalse(result["trading_enabled"])
+
+        # Explicit gross metrics.
+        self.assertEqual(result["gross_net_r"], 3.0)
+        self.assertEqual(result["gross_profit_factor"], 4.0)
+        self.assertEqual(result["gross_max_drawdown_r"], 1.0)
+
+        # Net performance is unavailable until transaction costs are modelled.
+        self.assertFalse(result["net_profit_r_verified"])
+        self.assertFalse(result["net_performance_available"])
+        self.assertFalse(result["costs_included"])
+        self.assertEqual(
+            result["net_performance_unavailable_reason"],
+            "Transaction costs are not modelled.",
+        )
+
+    def test_configured_costs_preserve_unverified_net_reason(self):
+        from copy import deepcopy
+        from backend.analysis import load_config
+
+        config = deepcopy(load_config())
+        config["backtest"] = dict(config.get("backtest", {}))
+        config["backtest"].update({
+            "pip_size": 0.0001,
+            "spread_pips": 1.0,
+            "slippage_pips_per_execution": 0.2,
+        })
+
+        with patch("backend.backtester.load_config", return_value=config):
+            result = self.run_with_trade_results([
+                (103.0, "take_profit"),
+            ])
+
+        self.assertTrue(result["cost_scenario_available"])
+        self.assertFalse(result["net_performance_available"])
+        self.assertFalse(result["net_profit_r_verified"])
+        self.assertEqual(
+            result["net_performance_unavailable_reason"],
+            "Scenario estimates include assumed spread and slippage only. "
+            "Commission, swaps, and historical bid/ask effects are unverified.",
+        )
+        self.assertFalse(result["trading_enabled"])
+        self.assertFalse(result["monetary_results_available"])
+
     def test_all_winning_trades_have_undefined_profit_factor(self):
         result = self.run_with_trade_results([
             (103.0, "take_profit"),

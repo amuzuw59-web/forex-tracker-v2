@@ -2,7 +2,9 @@ import hmac
 import secrets
 import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timezone, timedelta
+from logging import Logger
+from typing import cast
 from functools import wraps
 
 from flask import (
@@ -126,7 +128,129 @@ def login():
 @dashboard_bp.route("/dashboard", methods=["GET"])
 @dashboard_login_required
 def dashboard():
-    return render_template("dashboard.html")
+    # Import at request time to avoid an import cycle during app startup.
+    from backend.dashboard_data import load_dashboard_history
+
+    signal_data = None
+    signal_error = None
+    history_data = None
+    history_error = None
+    monitor_control_state = None
+    monitor_control_error = None
+    paper_trades = []
+    paper_trade_error = None
+
+    try:
+        from backend.api import _build_signal_payload
+        signal_data = _build_signal_payload()
+    except Exception:
+        cast(Logger, current_app.logger).exception("Dashboard signal retrieval failed")
+        signal_error = (
+            "The latest market signal is temporarily unavailable. "
+            "Check the market data connection and application logs."
+        )
+
+    try:
+        history_data = load_dashboard_history(limit=20)
+    except Exception:
+        cast(Logger, current_app.logger).exception("Dashboard history retrieval failed")
+        history_error = (
+            "Signal history is temporarily unavailable. "
+            "The configured history source could not be read."
+        )
+
+    try:
+        from backend.paper_trading import list_paper_trades
+        paper_trades = list_paper_trades(limit=30)
+    except Exception:
+        cast(Logger, current_app.logger).exception(
+            "Dashboard paper-trade retrieval failed"
+        )
+        paper_trade_error = (
+            "Virtual paper-trade records are temporarily unavailable."
+        )
+
+    try:
+        from backend.monitor_control import get_monitor_control_state
+        monitor_control_state = get_monitor_control_state()
+
+        heartbeat = monitor_control_state.get("heartbeat_at")
+        if heartbeat is not None:
+            if heartbeat.tzinfo is None:
+                heartbeat = heartbeat.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - heartbeat).total_seconds()
+            monitor_control_state["worker_responsive"] = (
+                age <= 180
+                and monitor_control_state.get("actual_state") != "stopped"
+            )
+        else:
+            monitor_control_state["worker_responsive"] = False
+
+    except Exception:
+        cast(Logger, current_app.logger).exception("Monitor control status retrieval failed")
+        monitor_control_error = (
+            "Monitor controls are unavailable. Check worker and database status."
+        )
+
+    return render_template(
+        "dashboard.html",
+        signal_data=signal_data,
+        signal_error=signal_error,
+        history_data=history_data,
+        history_error=history_error,
+        monitor_control_state=monitor_control_state,
+        monitor_control_error=monitor_control_error,
+        paper_trades=paper_trades,
+        paper_trade_error=paper_trade_error,
+    )
+
+
+@dashboard_bp.route("/dashboard/paper-trade/start", methods=["POST"])
+@dashboard_login_required
+def start_paper_trade():
+    if not _valid_csrf():
+        abort(400)
+
+    try:
+        from backend.paper_trading import (
+            load_latest_signal_for_paper,
+            start_paper_trade as create_paper_trade,
+        )
+
+        payload = load_latest_signal_for_paper()
+        create_paper_trade(payload)
+        flash("Virtual paper trade started successfully.", "success")
+
+    except ValueError as exc:
+        flash(str(exc), "error")
+
+    except Exception:
+        cast(Logger, current_app.logger).exception(
+            "Paper-trade start request failed."
+        )
+        flash("Paper trading is temporarily unavailable.", "error")
+
+    return redirect(url_for("dashboard_auth.dashboard"))
+
+
+@dashboard_bp.route("/dashboard/monitor-control", methods=["POST"])
+@dashboard_login_required
+def set_monitor_control():
+    if not _valid_csrf():
+        abort(400)
+
+    desired_state = request.form.get("desired_state", "")
+    if desired_state not in {"running", "paused"}:
+        abort(400)
+
+    try:
+        from backend.monitor_control import set_desired_monitor_state
+        set_desired_monitor_state(desired_state)
+    except Exception:
+        cast(Logger, current_app.logger).exception("Monitor control request failed")
+        return "Monitor control is temporarily unavailable.", 503
+
+    return redirect(url_for("dashboard_auth.dashboard"))
 
 
 @dashboard_bp.route("/logout", methods=["POST"])

@@ -1,13 +1,43 @@
 """Rule-based candlestick outlook. Analysis only; never places orders."""
 
 import math
+from decimal import Decimal, InvalidOperation
 
 import pandas as pd
 
 from backend.analysis import calculate_indicators
 
 
-def track_next_move(candles, symbol="XAUUSD", timeframe="5m"):
+def _resolve_price_digits(symbol, digits=None, tick_size=None):
+    """Resolve display precision without requiring a broker API request."""
+    if (
+        isinstance(digits, int)
+        and not isinstance(digits, bool)
+        and 0 <= digits <= 12
+    ):
+        return digits
+
+    if tick_size is not None:
+        try:
+            tick = Decimal(str(tick_size))
+            if tick.is_finite() and tick > 0:
+                exponent = tick.normalize().as_tuple().exponent
+                if isinstance(exponent, int):
+                    return max(0, min(12, -exponent))
+        except (InvalidOperation, ValueError, TypeError):
+            pass
+
+    normalized = str(symbol).strip().upper()
+    base_symbol = normalized.split(".", 1)[0]
+
+    if base_symbol.startswith("EURUSD"):
+        return 5
+    if len(base_symbol) >= 6 and base_symbol[:6].endswith("JPY"):
+        return 3
+    return 2
+
+
+def track_next_move(candles, symbol="EURUSD", timeframe="5m", digits=None, tick_size=None):
     """Analyze closed OHLC candles and return a cautious next-move outlook."""
     result = {
         "status": "unavailable",
@@ -33,6 +63,25 @@ def track_next_move(candles, symbol="XAUUSD", timeframe="5m"):
         df = calculate_indicators(candles)
         previous = df.iloc[-2]
         current = df.iloc[-1]
+
+        # Reject malformed OHLC data before evaluating candle patterns.
+        for candle in (previous, current):
+            candle_values = [
+                float(candle[name])
+                for name in ("open", "high", "low", "close")
+            ]
+            if not all(math.isfinite(v) for v in candle_values):
+                result["message"] = "Candle OHLC data is incomplete."
+                return result
+
+            candle_open, candle_high, candle_low, candle_close = candle_values
+            if (
+                candle_high < max(candle_open, candle_close)
+                or candle_low > min(candle_open, candle_close)
+                or candle_high < candle_low
+            ):
+                result["message"] = "Candle OHLC relationships are invalid."
+                return result
 
         values = [
             current["open"], current["high"], current["low"],
@@ -83,6 +132,12 @@ def track_next_move(candles, symbol="XAUUSD", timeframe="5m"):
 
         ema20, ema50 = float(current["EMA20"]), float(current["EMA50"])
         rsi, atr = float(current["RSI14"]), float(current["ATR14"])
+        if not 0 <= rsi <= 100:
+            result["message"] = "RSI is outside its valid range."
+            return result
+        if atr < 0:
+            result["message"] = "ATR cannot be negative."
+            return result
 
         # Directional evidence; intentionally not a trained probability.
         score = pattern_bias
@@ -106,6 +161,7 @@ def track_next_move(candles, symbol="XAUUSD", timeframe="5m"):
             "BEARISH" if score <= -2 else "NEUTRAL"
         )
 
+        price_digits = _resolve_price_digits(symbol, digits, tick_size)
         result.update({
             "status": "ok",
             "pattern": pattern,
@@ -116,8 +172,8 @@ def track_next_move(candles, symbol="XAUUSD", timeframe="5m"):
             "ema20": ema20,
             "ema50": ema50,
             "rsi14": rsi,
-            "upside_scenario": round(c + atr, 2),
-            "downside_scenario": round(c - atr, 2),
+            "upside_scenario": round(c + atr, price_digits),
+            "downside_scenario": round(c - atr, price_digits),
             "message": (
                 "Rule-based outlook from the latest closed candle. "
                 "Not a guarantee or a calibrated probability."

@@ -35,7 +35,7 @@ class TestBacktester(unittest.TestCase):
         result = run_backtest(self.make_candles())
 
         self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["symbol"], "XAUUSD")
+        self.assertEqual(result["symbol"], "EURUSD")
         self.assertEqual(result["timeframe"], "5m")
 
         for key in (

@@ -3,42 +3,368 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Forex Tracker Dashboard</title>
+    <meta name="theme-color" content="#101827">
+    <title>Forex Tracker | Dashboard</title>
     <link rel="stylesheet"
           href="{{ url_for('dashboard_auth.static', filename='dashboard.css') }}">
 </head>
 <body>
-    <main class="dashboard-container">
-        <header class="dashboard-header">
+<main class="dashboard-container">
+
+    <header class="dashboard-header">
+        <div class="brand">
+            <div class="brand-mark">FT</div>
             <div>
                 <h1>Forex Tracker</h1>
-                <p class="subtitle">Secure monitoring dashboard</p>
+                <p class="subtitle">Read-only market monitoring</p>
+            </div>
+        </div>
+
+        <form method="POST"
+              action="{{ url_for('dashboard_auth.logout') }}">
+            <input type="hidden" name="csrf_token"
+                   value="{{ session['csrf_token'] }}">
+            <button type="submit" class="button button-secondary">
+                Sign out
+            </button>
+        </form>
+    </header>
+
+    <section class="dashboard-card monitor-card">
+        <div class="section-heading">
+            <div>
+                <span class="eyebrow">SYSTEM CONTROL</span>
+                <h2>Monitor status</h2>
+                <p class="muted">Controls affect read-only signal monitoring only.</p>
+            </div>
+            <span class="status-indicator">Read-only</span>
+        </div>
+
+        {% if monitor_control_error %}
+            <p class="error-message">{{ monitor_control_error }}</p>
+        {% elif monitor_control_state %}
+
+            <div class="metric-grid monitor-metrics">
+                <div class="metric">
+                    <span>Requested state</span>
+                    <strong>{{ monitor_control_state.desired_state }}</strong>
+                </div>
+
+                <div class="metric">
+                    <span>Worker state</span>
+                    <strong>{{ monitor_control_state.actual_state }}</strong>
+                </div>
+
+                <div class="metric">
+                    <span>Last heartbeat</span>
+                    <strong>{{ monitor_control_state.heartbeat_at or "Not received" }}</strong>
+                </div>
+
+                <div class="metric">
+                    <span>Worker responsiveness</span>
+                    <strong class="{% if monitor_control_state.worker_responsive %}text-success{% else %}text-warning{% endif %}">
+                        {{ "Responsive" if monitor_control_state.worker_responsive else "Unresponsive or unknown" }}
+                    </strong>
+                </div>
             </div>
 
-            <form method="POST"
-                  action="{{ url_for('dashboard_auth.logout') }}">
-                <input type="hidden" name="csrf_token"
-                       value="{{ session['csrf_token'] }}">
-                <button type="submit" class="logout-button">Sign out</button>
-            </form>
-        </header>
+            {% if monitor_control_state.last_error %}
+                <p class="error-message">
+                    The worker reported an error. Check application logs.
+                </p>
+            {% endif %}
 
-        <section class="dashboard-card">
-            <h2>Dashboard access</h2>
-            <p>Your password-protected dashboard session is active.</p>
-        </section>
+            <div class="control-actions">
+                {% if monitor_control_state.desired_state == "running" %}
+                    <form method="POST"
+                          action="{{ url_for('dashboard_auth.set_monitor_control') }}">
+                        <input type="hidden" name="csrf_token"
+                               value="{{ session['csrf_token'] }}">
+                        <input type="hidden" name="desired_state" value="paused">
+                        <button type="submit" class="button button-warning">
+                            Pause read-only monitor
+                        </button>
+                    </form>
+                {% else %}
+                    <form method="POST"
+                          action="{{ url_for('dashboard_auth.set_monitor_control') }}">
+                        <input type="hidden" name="csrf_token"
+                               value="{{ session['csrf_token'] }}">
+                        <input type="hidden" name="desired_state" value="running">
+                        <button type="submit" class="button button-primary">
+                            Resume read-only monitor
+                        </button>
+                    </form>
+                {% endif %}
+            </div>
+        {% else %}
+            <p class="error-message">
+                Monitor status has not been initialized.
+            </p>
+        {% endif %}
 
-        <section class="dashboard-card">
-            <h2>System monitoring</h2>
-            <p>Use the existing API to inspect system and signal information.</p>
-            <a href="/health">Health status</a>
-            <p>Signal API access requires a separate API token.</p>
-        </section>
+        <p class="safety-caption">
+            These controls only pause or resume read-only market-signal monitoring.
+            They do not place trades or submit broker orders.
+        </p>
+    </section>
 
-        <section class="notice">
+    <section class="dashboard-card">
+        <div class="section-heading">
+            <div>
+                <span class="eyebrow">MARKET DATA</span>
+                <h2>Latest market signal</h2>
+            </div>
+        </div>
+
+        {% if signal_data %}
+            <div class="signal-heading">
+                <span class="signal-value">
+                    {{ signal_data.signal.signal | default("Unavailable") }}
+                </span>
+                <span class="muted">
+                    {{ signal_data.symbol }} · {{ signal_data.timeframe }}
+                </span>
+            </div>
+
+            <p class="signal-reason">
+                {{ signal_data.signal.reason | default("No signal explanation available.") }}
+            </p>
+
+            <div class="metric-grid">
+                <div class="metric">
+                    <span>Latest candle</span>
+                    <strong>{{ signal_data.latest_candle | default("Unavailable") }}</strong>
+                </div>
+
+                <div class="metric">
+                    <span>Candles analyzed</span>
+                    <strong>{{ signal_data.candles_available | default("Unavailable") }}</strong>
+                </div>
+
+                <div class="metric">
+                    <span>Close price</span>
+                    <strong>{{ signal_data.signal.close | default("Unavailable") }}</strong>
+                </div>
+
+                <div class="metric">
+                    <span>EMA 20 / EMA 50</span>
+                    <strong>{{ signal_data.signal.ema20 | default("—") }} / {{ signal_data.signal.ema50 | default("—") }}</strong>
+                </div>
+
+                <div class="metric">
+                    <span>RSI 14</span>
+                    <strong>{{ signal_data.signal.rsi14 | default("—") }}</strong>
+                </div>
+
+                <div class="metric">
+                    <span>ATR 14</span>
+                    <strong>{{ signal_data.signal.atr14 | default("—") }}</strong>
+                </div>
+            </div>
+
+            <div class="information-row">
+                <span class="muted">Candle freshness</span>
+                <strong>{{ signal_data.candle_freshness | tojson }}</strong>
+            </div>
+
+            <div class="information-row">
+                <span class="muted">Candlestick outlook</span>
+                <strong>
+                    {{ signal_data.candlestick_tracker.outlook | default("Unavailable") }}
+                </strong>
+            </div>
+        {% else %}
+            <p class="error-message">
+                {{ signal_error or "Market signal is currently unavailable." }}
+            </p>
+        {% endif %}
+    </section>
+
+    <section class="dashboard-card">
+        <div class="section-heading">
+            <div>
+                <span class="eyebrow">SIMULATED POSITIONS</span>
+                <h2>Paper trading</h2>
+                <p class="muted">Virtual positions only. No broker orders are sent.</p>
+            </div>
+        </div>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% for category, message in messages %}
+                <p class="{% if category == 'error' %}error-message{% else %}muted{% endif %}">
+                    {{ message }}
+                </p>
+            {% endfor %}
+        {% endwith %}
+
+        <form method="POST"
+              action="{{ url_for('dashboard_auth.start_paper_trade') }}">
+            <input type="hidden" name="csrf_token"
+                   value="{{ session['csrf_token'] }}">
+            <button type="submit" class="button button-primary">
+                Start virtual paper trade
+            </button>
+        </form>
+
+        {% if paper_trade_error %}
+            <p class="error-message">{{ paper_trade_error }}</p>
+        {% elif paper_trades %}
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Market</th>
+                            <th>Side</th>
+                            <th>Entry</th>
+                            <th>Stop loss</th>
+                            <th>Take profit</th>
+                            <th>Status</th>
+                            <th>Exit price</th>
+                            <th>Exit reason</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for trade in paper_trades %}
+                            <tr>
+                                <td>{{ trade.id }}</td>
+                                <td>{{ trade.symbol }} · {{ trade.timeframe }}</td>
+                                <td>{{ trade.side }}</td>
+                                <td>{{ trade.entry_price }}</td>
+                                <td>{{ trade.stop_loss }}</td>
+                                <td>{{ trade.take_profit }}</td>
+                                <td>{{ trade.status }}</td>
+                                <td>{{ trade.exit_price if trade.exit_price is not none else "—" }}</td>
+                                <td>{{ trade.exit_reason or "—" }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="muted">No virtual trades have been recorded yet.</p>
+        {% endif %}
+    </section>
+
+    <section class="dashboard-card">
+        <div class="section-heading">
+            <div>
+                <span class="eyebrow">RECENT ACTIVITY</span>
+                <h2>Signal history</h2>
+            </div>
+        </div>
+
+        {% if history_data %}
+            <p class="muted history-meta">
+                {{ history_data.symbol }} · {{ history_data.timeframe }}
+                · Source: {{ history_data.source }}
+            </p>
+
+            {% if history_data.records %}
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Recorded</th>
+                                <th>Candle time</th>
+                                <th>Signal</th>
+                                <th>Order submitted</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for record in history_data.records %}
+                                <tr>
+                                    <td>{{ record.logged_at | default("—") }}</td>
+                                    <td>{{ record.candle_time | default("—") }}</td>
+                                    <td>{{ record.signal | default("—") }}</td>
+                                    <td>{{ "Yes" if record.order_submitted else "No" }}</td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <p class="muted">No matching history records are available yet.</p>
+            {% endif %}
+        {% else %}
+            <p class="error-message">
+                {{ history_error or "Signal history is currently unavailable." }}
+            </p>
+        {% endif %}
+    </section>
+
+    <section class="dashboard-card system-card">
+        <div class="section-heading">
+            <div>
+                <span class="eyebrow">APPLICATION</span>
+                <h2>System monitoring</h2>
+            </div>
+        </div>
+        <p>
+            <a class="health-link" href="/health">View API health status</a>
+        </p>
+        <p class="muted">
+            Dashboard signal and history views are read-only.
+        </p>
+    </section>
+
+    <section class="dashboard-card system-card">
+        <div class="section-heading">
+            <div>
+                <span class="eyebrow">DATA CONNECTIONS</span>
+                <h2>Data status</h2>
+            </div>
+        </div>
+
+        <div class="safety-status">
+            <span>Latest signal</span>
+            <strong>{% if signal_data %}Available{% else %}Unavailable{% endif %}</strong>
+        </div>
+
+        <div class="safety-status">
+            <span>Historical signal storage</span>
+            <strong>{% if history_error %}Unavailable{% elif history_data and history_data.records %}Available{% elif history_data %}Connected · No records yet{% else %}Not checked{% endif %}</strong>
+        </div>
+
+        <div class="safety-status">
+            <span>Background worker</span>
+            <strong>{% if monitor_control_error %}Unavailable{% elif monitor_control_state and monitor_control_state.get('worker_responsive') %}Responsive{% elif monitor_control_state %}Not responding{% else %}Not checked{% endif %}</strong>
+        </div>
+
+        <div class="safety-status">
+            <span>MetaApi account connection</span>
+            <strong>Not independently verified</strong>
+        </div>
+
+        <p class="muted">
+            No additional MetaApi connection is created by this dashboard.
+        </p>
+    </section>
+
+    <section class="notice">
+        <div class="notice-heading">
+            <span class="notice-icon">!</span>
             <strong>Trading safety</strong>
-            <p>Dashboard access does not enable automatic trading or authorize order submission.</p>
-        </section>
-    </main>
+        </div>
+        <p>
+            Dashboard access does not enable automatic trading or authorize
+            broker order submission.
+        </p>
+        <div class="safety-status">
+            <span>Automatic trading</span>
+            <strong>Disabled</strong>
+        </div>
+        <div class="safety-status">
+            <span>Order submission</span>
+            <strong>Disabled</strong>
+        </div>
+    </section>
+
+    <footer class="dashboard-footer">
+        <p>Forex Tracker · Read-only monitoring interface</p>
+    </footer>
+
+</main>
 </body>
 </html>

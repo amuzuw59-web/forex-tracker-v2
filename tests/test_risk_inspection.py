@@ -88,7 +88,7 @@ class TestRiskInspectionTimestamps(unittest.IsolatedAsyncioTestCase):
     async def test_fresh_timezone_aware_quote_is_accepted(self):
         await self.inspect_quietly()
         self.connection.get_symbol_specification.assert_awaited_once_with(
-            "XAUUSD"
+            "EURUSD"
         )
         self.connection.close.assert_awaited_once()
         self.api.close.assert_called_once()
@@ -163,6 +163,53 @@ class TestRiskInspectionTimestamps(unittest.IsolatedAsyncioTestCase):
         self.connection.get_account_information.assert_not_awaited()
         self.connection.close.assert_awaited_once()
         self.api.close.assert_called_once()
+
+    async def test_invalid_margin_results_are_rejected(self):
+        invalid_values = [None, 0, -1, True, False, float("nan"),
+                          float("inf"), float("-inf")]
+
+        for value in invalid_values:
+            with self.subTest(margin=value):
+                self.connection.calculate_margin.return_value = {
+                    "margin": value
+                }
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    await risk_inspection.inspect_risk_data()
+
+                text = output.getvalue()
+                self.assertIn(
+                    "Margin check unavailable: invalid margin result.",
+                    text,
+                )
+                self.assertNotIn(
+                    "Margin check: sufficient for this hypothetical order.",
+                    text,
+                )
+
+    async def test_positive_margin_with_sufficient_free_margin(self):
+        self.connection.calculate_margin.return_value = {"margin": 20.0}
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            await risk_inspection.inspect_risk_data()
+
+        self.assertIn(
+            "Margin check: sufficient for this hypothetical order.",
+            output.getvalue(),
+        )
+
+    async def test_positive_margin_exceeding_free_margin(self):
+        self.connection.get_account_information.return_value["freeMargin"] = 10.0
+        self.connection.calculate_margin.return_value = {"margin": 20.0}
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            await risk_inspection.inspect_risk_data()
+
+        self.assertIn(
+            "Margin check: insufficient free margin.",
+            output.getvalue(),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

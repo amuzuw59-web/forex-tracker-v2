@@ -47,6 +47,10 @@ class TestBacktesterReliability(unittest.TestCase):
         self.assertEqual(result["win_rate_percent"], 0.0)
         self.assertEqual(result["trades"], [])
         self.assertFalse(result["trading_enabled"])
+        self.assertEqual(result["gross_net_r"], 0.0)
+        self.assertFalse(result["net_profit_r_verified"])
+        self.assertFalse(result["net_performance_available"])
+        self.assertFalse(result["costs_included"])
 
     def test_unfinished_trade_is_not_counted_as_completed(self):
         candles = self.make_candles()
