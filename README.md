@@ -44,6 +44,11 @@ The local API normally listens on http://127.0.0.1:8080.
 
 - GET / — Service information
 - GET /health — Health check
+- GET/POST /login — Password-based dashboard sign-in
+- GET /dashboard — Protected read-only dashboard
+- POST /dashboard/paper-trade/start — Start a virtual paper trade
+- POST /dashboard/monitor-control — Pause or resume monitoring
+- POST /logout — Sign out of the dashboard
 - GET /api/signal — Generate a market signal
 - POST /api/demo/execute — Safety-gated demo execution
 
