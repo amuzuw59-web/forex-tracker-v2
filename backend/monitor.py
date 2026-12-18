@@ -42,6 +42,18 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s",
 )
 
+# Reduce third-party WebSocket logging to prevent sensitive URL details
+# from appearing in application logs. Warnings and errors remain visible.
+for logger_name in (
+    "engineio",
+    "engineio.client",
+    "socketio",
+    "socketio.client",
+    "aiohttp.websocket",
+):
+    logging.getLogger(logger_name).setLevel(logging.WARNING)
+
+
 root_logger = logging.getLogger()
 if not any(
     getattr(handler, "_forex_monitor_file_handler", False)
