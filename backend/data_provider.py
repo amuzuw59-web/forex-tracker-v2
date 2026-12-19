@@ -15,6 +15,17 @@ CONFIG_PATH = BASE_DIR / "backend" / "config.json"
 load_dotenv(BASE_DIR / ".env")
 
 
+TIMEFRAME_MINUTES = {
+    "1m": 1,
+    "5m": 5,
+    "15m": 15,
+    "30m": 30,
+    "1h": 60,
+    "4h": 240,
+    "1d": 1440,
+}
+
+
 def load_market_config():
     import json
 
@@ -60,15 +71,6 @@ async def fetch_candles():
         )
         print(f"[TIMING] synchronization: {time.monotonic() - stage_started:.2f}s", flush=True)
 
-        timeframe_minutes = {
-            "1m": 1,
-            "5m": 5,
-            "15m": 15,
-            "30m": 30,
-            "1h": 60,
-            "4h": 240,
-            "1d": 1440,
-        }
         stage_started = time.monotonic()
         candles = await asyncio.wait_for(
             account.get_historical_candles(
@@ -118,16 +120,34 @@ async def fetch_candles():
             subset=["datetime"], keep="last"
         ).reset_index(drop=True)
 
-        if len(df) < 60:
+        if df.empty:
             raise RuntimeError(
-                f"Only {len(df)} valid candles received; at least 60 are required."
+                "No valid candle timestamps received from MetaApi."
             )
 
-        # Exclude the latest candle because it may still be forming.
-        df = df.iloc[:-1].reset_index(drop=True)
+        if timeframe not in TIMEFRAME_MINUTES:
+            raise RuntimeError(
+                f"Unsupported candle timeframe: {timeframe}"
+            )
 
-        if df.empty:
-            raise RuntimeError("No closed candles remain after filtering.")
+        # MetaApi candle timestamps represent candle opening times.
+        # Keep the newest candle if its timeframe has fully elapsed.
+        now = datetime.now(timezone.utc)
+        latest_open = df["datetime"].iloc[-1].to_pydatetime()
+        latest_close = latest_open + timedelta(
+            minutes=TIMEFRAME_MINUTES[timeframe]
+        )
+
+        if latest_close > now:
+            df = df.iloc[:-1].reset_index(drop=True)
+
+        # Validate the minimum after excluding any forming candle.
+        if len(df) < 60:
+            raise RuntimeError(
+                f"Only {len(df)} closed candles available; "
+                "at least 60 are required."
+            )
+
 
         age_limits = data_config.get("max_candle_age_minutes", {})
         max_age = age_limits.get(timeframe)
