@@ -30,8 +30,22 @@ def initialize_monitor_control():
                     )),
                 heartbeat_at TIMESTAMPTZ,
                 last_error TEXT,
+                metaapi_status TEXT NOT NULL DEFAULT 'unknown'
+                    CHECK (metaapi_status IN ('unknown', 'verified', 'failed')),
+                metaapi_verified_at TIMESTAMPTZ,
+                metaapi_last_error TEXT,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
+            """
+        )
+
+        conn.execute(
+            """
+            ALTER TABLE forex_monitor_control
+                ADD COLUMN IF NOT EXISTS metaapi_status TEXT NOT NULL DEFAULT 'unknown'
+                    CHECK (metaapi_status IN ('unknown', 'verified', 'failed')),
+                ADD COLUMN IF NOT EXISTS metaapi_verified_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS metaapi_last_error TEXT
             """
         )
 
@@ -52,7 +66,8 @@ def get_monitor_control_state():
         row = conn.execute(
             """
             SELECT desired_state, actual_state, heartbeat_at,
-                   last_error, updated_at
+                   last_error, updated_at, metaapi_status,
+                   metaapi_verified_at, metaapi_last_error
             FROM forex_monitor_control
             WHERE singleton = 1
             """
@@ -67,6 +82,9 @@ def get_monitor_control_state():
         "heartbeat_at": row[2],
         "last_error": row[3],
         "updated_at": row[4],
+        "metaapi_status": row[5],
+        "metaapi_verified_at": row[6],
+        "metaapi_last_error": row[7],
     }
 
 
@@ -109,6 +127,43 @@ def update_worker_status(state, last_error=None):
             RETURNING actual_state
             """,
             (state, last_error),
+        ).fetchone()
+
+    if row is None:
+        raise RuntimeError("Monitor control state is not initialized")
+
+    return row[0]
+
+
+
+def update_metaapi_status(status, error_code=None):
+    """Record the latest MetaApi fetch verification without changing worker state."""
+    if status not in {"verified", "failed"}:
+        raise ValueError("Invalid MetaApi verification status")
+
+    if error_code is not None:
+        if not isinstance(error_code, str) or not error_code.isalnum():
+            raise ValueError("Invalid MetaApi error code")
+        error_code = error_code[:64]
+
+    if status == "verified":
+        error_code = None
+
+    with psycopg.connect(_database_url(), connect_timeout=10) as conn:
+        row = conn.execute(
+            """
+            UPDATE forex_monitor_control
+            SET metaapi_status = %s,
+                metaapi_verified_at = CASE
+                    WHEN %s = 'verified' THEN NOW()
+                    ELSE metaapi_verified_at
+                END,
+                metaapi_last_error = %s,
+                updated_at = NOW()
+            WHERE singleton = 1
+            RETURNING metaapi_status
+            """,
+            (status, status, error_code),
         ).fetchone()
 
     if row is None:

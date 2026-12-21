@@ -164,7 +164,21 @@
     <section class="health-grid" id="health">
         <article class="panel health-panel">
             <div class="panel-heading"><div><p class="eyebrow">APPLICATION</p><h2>System health</h2></div><span class="source-badge source-neutral">READ ONLY</span></div>
-            <div class="health-list"><div class="health-row"><span class="health-dot {% if signal_data %}health-good{% else %}health-unknown{% endif %}"></span><div><strong>Latest signal availability</strong><span>{% if signal_data %}Available{% else %}Unavailable{% endif %}</span></div></div><div class="health-row"><span class="health-dot {% if history_error %}health-bad{% elif history_data %}health-good{% else %}health-unknown{% endif %}"></span><div><strong>Historical signal storage</strong><span>{% if history_error %}Unavailable{% elif history_data and history_data.records %}Available{% elif history_data %}Connected · No records yet{% else %}Not checked{% endif %}</span></div></div><div class="health-row"><span class="health-dot {% if monitor_control_state and monitor_control_state.get('worker_responsive') %}health-good{% elif monitor_control_state %}health-warn{% else %}health-unknown{% endif %}"></span><div><strong>Background worker responsiveness</strong><span>{% if monitor_control_error %}Unavailable{% elif monitor_control_state and monitor_control_state.get('worker_responsive') %}Responsive{% elif monitor_control_state %}Not responding{% else %}Not checked{% endif %}</span></div></div><div class="health-row"><span class="health-dot health-unknown"></span><div><strong>MetaApi connection verification</strong><span>Not independently verified</span></div></div></div>
+            <div class="health-list"><div class="health-row"><span class="health-dot {% if signal_data %}health-good{% else %}health-unknown{% endif %}"></span><div><strong>Latest signal availability</strong><span>{% if signal_data %}Available{% else %}Unavailable{% endif %}</span></div></div><div class="health-row"><span class="health-dot {% if history_error %}health-bad{% elif history_data %}health-good{% else %}health-unknown{% endif %}"></span><div><strong>Historical signal storage</strong><span>{% if history_error %}Unavailable{% elif history_data and history_data.records %}Available{% elif history_data %}Connected · No records yet{% else %}Not checked{% endif %}</span></div></div><div class="health-row"><span class="health-dot {% if monitor_control_state and monitor_control_state.get('worker_responsive') %}health-good{% elif monitor_control_state %}health-warn{% else %}health-unknown{% endif %}"></span><div><strong>Background worker responsiveness</strong><span>{% if monitor_control_error %}Unavailable{% elif monitor_control_state and monitor_control_state.get('worker_responsive') %}Responsive{% elif monitor_control_state %}Not responding{% else %}Not checked{% endif %}</span></div></div><div class="health-row">
+    <span class="health-dot {% if monitor_control_state and monitor_control_state.get('metaapi_status') == 'verified' %}health-good{% elif monitor_control_state and monitor_control_state.get('metaapi_status') == 'failed' %}health-bad{% else %}health-unknown{% endif %}"></span>
+    <div>
+        <strong>MetaApi connection verification</strong>
+        <span>
+            {% if monitor_control_state and monitor_control_state.get('metaapi_status') == 'verified' %}
+                Verified{% if monitor_control_state.get('metaapi_verified_at') %} · Last verified {{ monitor_control_state.get('metaapi_verified_at').strftime('%Y-%m-%d %H:%M UTC') }}{% endif %}
+            {% elif monitor_control_state and monitor_control_state.get('metaapi_status') == 'failed' %}
+                Verification failed{% if monitor_control_state.get('metaapi_last_error') %} · {{ monitor_control_state.get('metaapi_last_error') }}{% endif %}
+            {% else %}
+                Not yet verified
+            {% endif %}
+        </span>
+    </div>
+</div></div>
             <a class="health-link" href="/health">Open API health endpoint <span>↗</span></a>
         </article>
         <article class="panel safety-panel" id="safety">

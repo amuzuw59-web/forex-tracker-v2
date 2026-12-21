@@ -23,6 +23,7 @@ from backend.monitor_control import (
     initialize_monitor_control,
     get_monitor_control_state,
     update_worker_status,
+    update_metaapi_status,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -418,13 +419,48 @@ async def monitor():
                 continue
 
         try:
-            symbol, returned_timeframe, candles = await asyncio.to_thread(
-                get_candles
-            )
+            try:
+                symbol, returned_timeframe, candles = await asyncio.to_thread(
+                    get_candles
+                )
+            except Exception as exc:
+                if control_enabled:
+                    try:
+                        await asyncio.to_thread(
+                            update_metaapi_status,
+                            "failed",
+                            type(exc).__name__,
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Could not update MetaApi verification status."
+                        )
+                raise
 
             if candles is None or candles.empty:
+                if control_enabled:
+                    try:
+                        await asyncio.to_thread(
+                            update_metaapi_status,
+                            "failed",
+                            "EmptyCandles",
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Could not update MetaApi verification status."
+                        )
                 logger.warning("No candles returned; skipping this cycle.")
             else:
+                if control_enabled:
+                    try:
+                        await asyncio.to_thread(
+                            update_metaapi_status,
+                            "verified",
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Could not update MetaApi verification status."
+                        )
                 candle_time = candles.iloc[-1]["datetime"]
 
                 if hasattr(candle_time, "isoformat"):
