@@ -193,7 +193,7 @@ def dashboard():
         )
 
     return render_template(
-        "dashboard.html",
+        "dashboard/dashboard.html",
         signal_data=signal_data,
         signal_error=signal_error,
         history_data=history_data,
