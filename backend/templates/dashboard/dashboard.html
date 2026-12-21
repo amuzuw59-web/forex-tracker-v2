@@ -64,7 +64,14 @@
                 <div class="price-block">
                     <span class="field-label">LATEST CLOSE PRICE</span>
                     <strong>{{ signal_data.signal.close | default("Unavailable") }}</strong>
-                    <span class="freshness {% if signal_data.candle_freshness %}freshness-known{% endif %}"><i></i> Candle freshness: {{ signal_data.candle_freshness | default("Unavailable", true) }}</span>
+                    <span class="freshness {% if signal_data.candle_freshness %}freshness-known{% endif %}">
+                        <i></i>
+                        {% if signal_data.candle_freshness is mapping %}
+                            Candle freshness: {{ signal_data.candle_freshness.age_minutes }} minutes old · Limit: {{ signal_data.candle_freshness.max_age_minutes }} minutes
+                        {% else %}
+                            Candle freshness: Unavailable
+                        {% endif %}
+                    </span>
                 </div>
                 <div class="overview-details">
                     <div><span>Latest candle</span><strong>{{ signal_data.latest_candle | default("Unavailable") }}</strong></div>
@@ -99,10 +106,10 @@
             {% if signal_data %}<span class="source-badge source-neutral">{{ signal_data.candles_available | default("—") }} CANDLES ANALYZED</span>{% endif %}
         </div>
         <div class="indicator-grid">
-            <div class="indicator"><span>EMA20</span><strong>{% if signal_data %}{{ signal_data.signal.ema20 | default("—") }}{% else %}—{% endif %}</strong><small>Trend reference</small></div>
-            <div class="indicator"><span>EMA50</span><strong>{% if signal_data %}{{ signal_data.signal.ema50 | default("—") }}{% else %}—{% endif %}</strong><small>Trend reference</small></div>
-            <div class="indicator"><span>RSI14</span><strong>{% if signal_data %}{{ signal_data.signal.rsi14 | default("—") }}{% else %}—{% endif %}</strong><small>Momentum</small></div>
-            <div class="indicator"><span>ATR14</span><strong>{% if signal_data %}{{ signal_data.signal.atr14 | default("—") }}{% else %}—{% endif %}</strong><small>Volatility</small></div>
+            <div class="indicator"><span>EMA20</span><strong>{% if signal_data and signal_data.signal.ema20 is number %}{{ "%.5f"|format(signal_data.signal.ema20) }}{% else %}—{% endif %}</strong><small>Trend reference</small></div>
+            <div class="indicator"><span>EMA50</span><strong>{% if signal_data and signal_data.signal.ema50 is number %}{{ "%.5f"|format(signal_data.signal.ema50) }}{% else %}—{% endif %}</strong><small>Trend reference</small></div>
+            <div class="indicator"><span>RSI14</span><strong>{% if signal_data and signal_data.signal.rsi14 is number %}{{ "%.2f"|format(signal_data.signal.rsi14) }}{% else %}—{% endif %}</strong><small>Momentum</small></div>
+            <div class="indicator"><span>ATR14</span><strong>{% if signal_data and signal_data.signal.atr14 is number %}{{ "%.6f"|format(signal_data.signal.atr14) }}{% else %}—{% endif %}</strong><small>Volatility</small></div>
             <div class="indicator outlook-indicator"><span>CANDLESTICK OUTLOOK</span><strong>{% if signal_data %}{{ signal_data.candlestick_tracker.outlook | default("Unavailable") }}{% else %}Unavailable{% endif %}</strong><small>Informational only</small></div>
         </div>
     </section>
