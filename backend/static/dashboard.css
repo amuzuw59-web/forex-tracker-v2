@@ -497,3 +497,12 @@ input[type="password"] { width: 100%; padding: 12px; border: 1px solid var(--bor
         grid-template-columns: 1fr;
     }
 }
+
+/* Compact data tables on narrow mobile screens */
+@media (max-width: 430px) {
+    .table-wrap th,
+    .table-wrap td {
+        padding: 8px;
+        font-size: 10px;
+    }
+}
