@@ -282,6 +282,10 @@ async def monitor():
     timeframe = market["timeframe"]
     configured_symbol = market["symbol"]
     monitor_config = config.get("monitor", {})
+    paper_config = config.get("paper_trading", {})
+    automatic_paper_entries = (
+        paper_config.get("automatic_entries", False) is True
+    )
 
     poll_seconds = max(
         30,
@@ -576,6 +580,43 @@ async def monitor():
                         "Signal details: %s",
                         json.dumps(result, default=str),
                     )
+
+                    if automatic_paper_entries and use_database:
+                        try:
+                            from backend.paper_trading import (
+                                try_start_paper_trade,
+                            )
+
+                            paper_payload = {
+                                "symbol": symbol,
+                                "timeframe": returned_timeframe,
+                                "latest_candle": candle_time,
+                                "signal": result,
+                            }
+
+                            paper_trade = await asyncio.to_thread(
+                                try_start_paper_trade,
+                                paper_payload,
+                            )
+
+                            if paper_trade:
+                                logger.info(
+                                    "Automatic virtual paper position opened: "
+                                    "%s %s",
+                                    symbol,
+                                    signal_name,
+                                )
+                            else:
+                                logger.info(
+                                    "Automatic paper entry skipped: "
+                                    "duplicate candle or open position."
+                                )
+
+                        except Exception:
+                            logger.exception(
+                                "Automatic paper entry failed; "
+                                "signal monitoring will continue."
+                            )
 
         except Exception as exc:
             logger.exception(

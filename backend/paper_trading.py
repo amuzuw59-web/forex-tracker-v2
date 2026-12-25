@@ -154,6 +154,30 @@ def start_paper_trade(payload):
     return row
 
 
+def try_start_paper_trade(payload):
+    """Create a virtual position; safely skip duplicate or occupied slots."""
+    trade = _validate_signal(payload)
+
+    with psycopg.connect(_database_url()) as conn:
+        row = conn.execute("""
+            INSERT INTO forex_paper_trades (
+                symbol, timeframe, side, entry_price,
+                stop_loss, take_profit, entry_candle_id,
+                entry_candle_time
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT DO NOTHING
+            RETURNING id, symbol, timeframe, side, entry_price,
+                      stop_loss, take_profit, status, opened_at
+        """, (
+            trade["symbol"], trade["timeframe"], trade["side"],
+            trade["entry_price"], trade["stop_loss"],
+            trade["take_profit"], trade["entry_candle_id"],
+            trade["entry_candle_time"],
+        )).fetchone()
+
+    return row
+
 def list_paper_trades(limit=30):
     """Return recent virtual positions for dashboard display."""
     with psycopg.connect(_database_url(), row_factory=dict_row) as conn:

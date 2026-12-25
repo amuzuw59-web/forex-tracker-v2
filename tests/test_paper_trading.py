@@ -333,3 +333,57 @@ def test_empty_candles_do_not_access_database(monkeypatch):
     assert paper.update_open_paper_trades(
         "EURUSD", "5m", pd.DataFrame()
     ) == 0
+
+
+def test_try_start_paper_trade_returns_created_position(monkeypatch):
+    from unittest.mock import MagicMock
+
+    expected = (1, "EURUSD", "5m", "BUY", 1.1, 1.09, 1.12, "open", None)
+
+    connection = MagicMock()
+    connection.__enter__.return_value = connection
+    connection.execute.return_value.fetchone.return_value = expected
+
+    monkeypatch.setattr(
+        paper,
+        "_database_url",
+        lambda: "postgresql://test",
+    )
+    monkeypatch.setattr(
+        paper.psycopg,
+        "connect",
+        lambda *args, **kwargs: connection,
+    )
+
+    result = paper.try_start_paper_trade(valid_payload("BUY"))
+
+    assert result == expected
+
+    sql = connection.execute.call_args.args[0]
+    assert "ON CONFLICT DO NOTHING" in sql.upper()
+
+
+def test_try_start_paper_trade_skips_conflict(monkeypatch):
+    from unittest.mock import MagicMock
+
+    connection = MagicMock()
+    connection.__enter__.return_value = connection
+    connection.execute.return_value.fetchone.return_value = None
+
+    monkeypatch.setattr(
+        paper,
+        "_database_url",
+        lambda: "postgresql://test",
+    )
+    monkeypatch.setattr(
+        paper.psycopg,
+        "connect",
+        lambda *args, **kwargs: connection,
+    )
+
+    result = paper.try_start_paper_trade(valid_payload("BUY"))
+
+    assert result is None
+
+    sql = connection.execute.call_args.args[0]
+    assert "ON CONFLICT DO NOTHING" in sql.upper()

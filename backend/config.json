@@ -46,5 +46,8 @@
     "pip_size": 0.0001,
     "spread_pips": null,
     "slippage_pips_per_execution": null
+  },
+  "paper_trading": {
+    "automatic_entries": false
   }
 }
