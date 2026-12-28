@@ -1,10 +1,11 @@
 """Persistent, concurrency-safe duplicate-signal protection."""
 
-import fcntl
 import json
 import os
 import tempfile
 from pathlib import Path
+
+from backend.file_lock import lock_exclusive, unlock
 
 STATE_PATH = Path(__file__).resolve().parent / "order_state.json"
 
@@ -46,7 +47,7 @@ def reserve_signal(symbol, timeframe, candle_id, state_path=STATE_PATH):
     lock_path = state_path.with_suffix(state_path.suffix + ".lock")
 
     with lock_path.open("a", encoding="utf-8") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        lock_exclusive(lock_file)
 
         try:
             if state_path.exists():
@@ -107,4 +108,4 @@ def reserve_signal(symbol, timeframe, candle_id, state_path=STATE_PATH):
             return True
 
         finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            unlock(lock_file)

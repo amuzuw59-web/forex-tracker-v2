@@ -1,0 +1,75 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Linux / Python 3.14
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python from .python-version
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+
+      - name: Verify Linux and standard-library fcntl
+        run: |
+          test "$RUNNER_OS" = "Linux"
+          python - <<'PY'
+          import fcntl
+          import os
+          import platform
+          import sys
+          from pathlib import Path
+
+          assert platform.system() == "Linux", platform.system()
+          assert os.name == "posix", os.name
+          assert sys.version_info[:2] == (3, 14), sys.version
+          assert hasattr(fcntl, "flock")
+
+          fcntl_path = Path(fcntl.__file__).resolve()
+          stdlib_prefix = Path(sys.base_prefix).resolve()
+          assert fcntl_path.is_relative_to(stdlib_prefix), (
+              f"fcntl was not loaded from the Python standard library: {fcntl_path}"
+          )
+
+          print("Platform:", platform.platform())
+          print("Python:", sys.version)
+          print("fcntl:", fcntl_path)
+          PY
+
+      - name: Install dependencies and pytest
+        run: |
+          python -m pip install -r requirements.txt pytest
+
+      - name: Run pip check
+        run: python -m pip check
+
+      - name: Verify psycopg and psycopg_binary
+        run: |
+          python - <<'PY'
+          import psycopg
+          import psycopg_binary
+
+          print("psycopg:", psycopg.__version__)
+          print("psycopg_binary:", psycopg_binary.__version__)
+          assert psycopg.__version__ == "3.3.6", psycopg.__version__
+          assert psycopg_binary.__version__ == "3.3.6", psycopg_binary.__version__
+          PY
+
+      - name: Run complete test suite
+        run: python -m pytest -q
+
+      - name: Run file lock tests
+        run: python -m pytest -q tests/test_file_lock.py

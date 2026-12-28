@@ -1,10 +1,11 @@
 """Cross-process account execution lock for a shared local filesystem."""
 
 import asyncio
-import fcntl
 import hashlib
 import tempfile
 from pathlib import Path
+
+from backend.file_lock import lock_exclusive, unlock
 
 
 def _acquire_lock_file(path):
@@ -13,7 +14,7 @@ def _acquire_lock_file(path):
     lock_file = path.open("a", encoding="utf-8")
 
     try:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        lock_exclusive(lock_file)
         return lock_file
     except BaseException:
         lock_file.close()
@@ -23,7 +24,7 @@ def _acquire_lock_file(path):
 def _release_lock_file(lock_file):
     """Release the lock and close its file."""
     try:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        unlock(lock_file)
     finally:
         lock_file.close()
 
