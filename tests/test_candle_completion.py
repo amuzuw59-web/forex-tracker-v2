@@ -27,9 +27,6 @@ class TestCandleCompletion(unittest.IsolatedAsyncioTestCase):
 
     async def fetch_mocked(self, candles):
         api = MagicMock()
-        api._metaapi_websocket_client.close = AsyncMock()
-        api._metaapi_websocket_client.stop = MagicMock()
-        api._terminal_hash_manager._stop = MagicMock()
 
         account = MagicMock()
         connection = MagicMock()
@@ -52,8 +49,8 @@ class TestCandleCompletion(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {
             "METAAPI_TOKEN": "test-token",
             "METAAPI_ACCOUNT_ID": "test-account",
-        }), patch.object(
-            data_provider, "MetaApi", return_value=api
+        }), patch(
+            "backend.metaapi_session.MetaApi", return_value=api
         ), patch.object(
             data_provider,
             "load_market_config",
@@ -73,6 +70,7 @@ class TestCandleCompletion(unittest.IsolatedAsyncioTestCase):
             result = await data_provider.fetch_candles()
 
         connection.close.assert_awaited_once()
+        api.close.assert_called_once()
         return result
 
     async def test_completed_latest_candle_is_retained(self):

@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pandas as pd
 from dotenv import load_dotenv
-from metaapi_cloud_sdk import MetaApi
+
+from backend.metaapi_session import MetaApiSession
 
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -332,8 +333,6 @@ async def collect_all(candle_count=2000, output_dir=OUTPUT_DIR):
     # Exclusive directory creation prevents accidental reuse.
     staging_dir.mkdir(exist_ok=False)
 
-    api = None
-    connection = None
     results = {}
     manifest = {
         "run_id": run_id,
@@ -346,23 +345,17 @@ async def collect_all(candle_count=2000, output_dir=OUTPUT_DIR):
         "completed_datasets": 0,
         "datasets": {},
     }
+    session = None
+    session_entered = False
+    session_exc_info = (None, None, None)
 
     try:
-        api = MetaApi(token)
+        session = MetaApiSession(token, account_id, close_timeout=5)
+        await asyncio.wait_for(session.__aenter__(), timeout=10)
+        session_entered = True
+        account = session.account
 
-        account = await asyncio.wait_for(
-            api.metatrader_account_api.get_account(account_id),
-            timeout=10,
-        )
-
-        connection = account.get_rpc_connection()
-
-        await asyncio.wait_for(connection.connect(), timeout=10)
-
-        await asyncio.wait_for(
-            connection.wait_synchronized(timeout_in_seconds=15),
-            timeout=15,
-        )
+        await session.connect(timeout=10, synchronization_timeout=15)
 
         for symbol in SYMBOLS:
             for timeframe in TIMEFRAMES:
@@ -425,6 +418,7 @@ async def collect_all(candle_count=2000, output_dir=OUTPUT_DIR):
         return results
 
     except Exception as exc:
+        session_exc_info = (type(exc), exc, exc.__traceback__)
         manifest["status"] = "incomplete"
         manifest["failed_at"] = datetime.now(timezone.utc).isoformat()
         manifest["error_type"] = type(exc).__name__
@@ -445,32 +439,13 @@ async def collect_all(candle_count=2000, output_dir=OUTPUT_DIR):
         )
         raise
 
+    except BaseException as exc:
+        session_exc_info = (type(exc), exc, exc.__traceback__)
+        raise
+
     finally:
-        if connection is not None:
-            try:
-                await asyncio.wait_for(connection.close(), timeout=5)
-            except Exception as exc:
-                print(f"[CLEANUP] RPC close issue: {exc!r}", flush=True)
-
-        try:
-            websocket = getattr(api, "_metaapi_websocket_client", None)
-
-            if websocket is not None:
-                latency_monitor = getattr(api, "_latency_monitor", None)
-
-                if latency_monitor is not None:
-                    websocket.remove_latency_listener(latency_monitor)
-
-                websocket.stop()
-
-                terminal_manager = getattr(api, "_terminal_hash_manager", None)
-                if terminal_manager is not None:
-                    terminal_manager._stop()
-
-                await asyncio.wait_for(websocket.close(), timeout=5)
-
-        except Exception as exc:
-            print(f"[CLEANUP] SDK shutdown issue: {exc!r}", flush=True)
+        if session_entered:
+            await session.__aexit__(*session_exc_info)
 
 if __name__ == "__main__":
     collected = asyncio.run(collect_all())

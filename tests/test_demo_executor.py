@@ -29,7 +29,7 @@ class TestDemoExecutorSafety(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("backend.demo_executor.load_config", return_value=config),
-            patch("backend.demo_executor.MetaApi") as meta_api,
+            patch("backend.demo_executor.MetaApiSession") as meta_api,
         ):
             result = await execute_demo_signal(
                 {"signal": "BUY"},
@@ -54,7 +54,7 @@ class TestDemoExecutorSafety(unittest.IsolatedAsyncioTestCase):
                 "trading": {"enabled": False},
                 "market": {"symbol": "XAUUSD", "timeframe": "5m"},
             },
-        ), patch("backend.demo_executor.MetaApi") as meta_api:
+        ), patch("backend.demo_executor.MetaApiSession") as meta_api:
             result = await execute_demo_signal(
                 {"signal": "BUY"},
                 "test-candle-1",
@@ -76,7 +76,7 @@ class TestDemoExecutorSafety(unittest.IsolatedAsyncioTestCase):
                 "market": {"symbol": "XAUUSD", "timeframe": "5m"},
                 "data": {"max_candle_age_minutes": {"5m": 20}},
             },
-        ), patch("backend.demo_executor.MetaApi") as meta_api:
+        ), patch("backend.demo_executor.MetaApiSession") as meta_api:
             result = await execute_demo_signal(
                 {"signal": "HOLD"},
                 "test-candle-2",
@@ -98,7 +98,7 @@ class TestDemoExecutorSafety(unittest.IsolatedAsyncioTestCase):
                 "market": {"symbol": "XAUUSD", "timeframe": "5m"},
                 "data": {"max_candle_age_minutes": {"5m": 20}},
             },
-        ), patch("backend.demo_executor.MetaApi") as meta_api:
+        ), patch("backend.demo_executor.MetaApiSession") as meta_api:
             result = await execute_demo_signal(
                 {"signal": "BUY"},
                 "",
@@ -246,7 +246,7 @@ class TestDemoExecutorSafety(unittest.IsolatedAsyncioTestCase):
         with patch(
             "backend.demo_executor.load_config",
             return_value=config,
-        ), patch("backend.demo_executor.MetaApi") as meta_api:
+        ), patch("backend.demo_executor.MetaApiSession") as meta_api:
             result = await execute_demo_signal(
                 {"signal": "BUY"},
                 "test-candle-manual-confirmation",
@@ -339,7 +339,7 @@ class TestDemoExecutorSafety(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("backend.demo_executor.load_config", return_value=config),
-            patch("backend.demo_executor.MetaApi", return_value=api),
+            patch("backend.metaapi_session.MetaApi", return_value=api),
             patch.dict("os.environ", {
                 "METAAPI_TOKEN": "test-token",
                 "METAAPI_ACCOUNT_ID": "test-account",
@@ -426,7 +426,7 @@ class TestDemoExecutorSafety(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("backend.demo_executor.load_config", return_value=config),
-            patch("backend.demo_executor.MetaApi", return_value=api),
+            patch("backend.metaapi_session.MetaApi", return_value=api),
             patch.dict("os.environ", {
                 "METAAPI_TOKEN": "test-token",
                 "METAAPI_ACCOUNT_ID": "test-account",
@@ -508,7 +508,7 @@ class TestDemoExecutorSafety(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("backend.demo_executor.load_config", return_value=config),
-            patch("backend.demo_executor.MetaApi", return_value=api),
+            patch("backend.metaapi_session.MetaApi", return_value=api),
             patch.dict("os.environ", {
                 "METAAPI_TOKEN": "test-token",
                 "METAAPI_ACCOUNT_ID": "test-account",
@@ -594,7 +594,7 @@ class TestDemoExecutorSafety(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("backend.demo_executor.load_config", return_value=config),
-            patch("backend.demo_executor.MetaApi", return_value=api),
+            patch("backend.metaapi_session.MetaApi", return_value=api),
             patch.dict("os.environ", {
                 "METAAPI_TOKEN": "test-token",
                 "METAAPI_ACCOUNT_ID": "test-account",
@@ -677,7 +677,7 @@ class TestDemoExecutorSafety(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("backend.demo_executor.load_config", return_value=config),
-            patch("backend.demo_executor.MetaApi", return_value=api),
+            patch("backend.metaapi_session.MetaApi", return_value=api),
             patch.dict("os.environ", {
                 "METAAPI_TOKEN": "test-token",
                 "METAAPI_ACCOUNT_ID": "test-account",
@@ -777,7 +777,7 @@ class TestDemoExecutorSafety(unittest.IsolatedAsyncioTestCase):
         with (
             patch("backend.demo_executor.load_config", return_value=config),
             patch(
-                "backend.demo_executor.MetaApi",
+                "backend.metaapi_session.MetaApi",
                 side_effect=[api1, api2],
             ),
             patch.dict("os.environ", {
@@ -920,3 +920,223 @@ class TestBrokerQuoteFreshness(unittest.TestCase):
             validate_broker_quote_freshness(
                 {"time": "2026-10-16T12:00:00"}, self.config
             )
+
+
+class TestDemoExecutorSessionLifecycle(unittest.IsolatedAsyncioTestCase):
+    def _config(self):
+        return {
+            "trading": {
+                "enabled": True,
+                "require_demo_account": True,
+                "require_manual_confirmation": True,
+                "max_open_positions": 1,
+                "max_risk_percent": 0.5,
+                "submission_enabled": False,
+            },
+            "market": {"symbol": "XAUUSD", "timeframe": "5m"},
+            "data": {"max_candle_age_minutes": {"5m": 20}},
+        }
+
+    def _make_api(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        connection = MagicMock()
+        connection.connect = AsyncMock()
+        connection.wait_synchronized = AsyncMock()
+        connection.get_account_information = AsyncMock(return_value={
+            "type": "ACCOUNT_TRADE_MODE_DEMO",
+            "tradeAllowed": True,
+            "investorMode": False,
+            "equity": 10000.0,
+        })
+        connection.get_symbol_specification = AsyncMock(return_value={
+            "tickSize": 0.01,
+            "contractSize": 100.0,
+            "minVolume": 0.01,
+            "maxVolume": 100.0,
+            "volumeStep": 0.01,
+        })
+        connection.get_symbol_price = AsyncMock(return_value={
+            "time": datetime.now(timezone.utc).isoformat(),
+            "bid": 4200.0,
+            "ask": 4200.1,
+            "lossTickValue": 1.0,
+        })
+        connection.get_positions = AsyncMock(return_value=[])
+        connection.get_orders = AsyncMock(return_value=[])
+        connection.close = AsyncMock()
+
+        account = MagicMock()
+        account.get_rpc_connection.return_value = connection
+
+        account_api = MagicMock()
+        account_api.get_account = AsyncMock(return_value=account)
+
+        api = MagicMock()
+        api.metatrader_account_api = account_api
+        api.close = MagicMock()
+        return api, connection
+
+    async def _execute(self, api):
+        from unittest.mock import AsyncMock
+
+        with (
+            patch(
+                "backend.demo_executor.load_config",
+                return_value=self._config(),
+            ),
+            patch(
+                "backend.metaapi_session.MetaApi", return_value=api
+            ),
+            patch.dict("os.environ", {
+                "METAAPI_TOKEN": "test-token",
+                "METAAPI_ACCOUNT_ID": "test-account",
+            }),
+            patch(
+                "backend.demo_executor.submit_signal_once",
+                new_callable=AsyncMock,
+            ) as submit,
+        ):
+            result = await execute_demo_signal(
+                {
+                    "signal": "BUY",
+                    "stop_loss": 4190.0,
+                    "take_profit": 4220.0,
+                },
+                "test-session-lifecycle",
+                datetime.now(timezone.utc).isoformat(),
+                manual_confirmation=True,
+            )
+            submit.assert_not_awaited()
+            return result
+
+    async def test_cleanup_failure_preserves_validated_result(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        api, connection = self._make_api()
+        connection.close = AsyncMock(
+            side_effect=RuntimeError("connection cleanup failed")
+        )
+        api.close = MagicMock(
+            side_effect=RuntimeError("api cleanup failed")
+        )
+
+        result = await self._execute(api)
+
+        self.assertEqual(result["status"], "validated_not_submitted")
+        self.assertFalse(result["automatic_order_submitted"])
+        connection.wait_synchronized.assert_awaited_once_with(
+            timeout_in_seconds=30
+        )
+        connection.close.assert_awaited_once()
+        api.close.assert_called_once()
+
+    async def test_cleanup_failure_preserves_blocked_exception_result(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        api, connection = self._make_api()
+        connection.get_account_information = AsyncMock(
+            side_effect=RuntimeError("broker query failed")
+        )
+        connection.close = AsyncMock(
+            side_effect=RuntimeError("connection cleanup failed")
+        )
+        api.close = MagicMock(
+            side_effect=RuntimeError("api cleanup failed")
+        )
+
+        result = await self._execute(api)
+
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn(
+            "Execution validation failed: RuntimeError: broker query failed",
+            result["reason"],
+        )
+        self.assertFalse(result["automatic_order_submitted"])
+        connection.close.assert_awaited_once()
+        api.close.assert_called_once()
+
+    async def test_synchronization_timeout_cleans_up_session(self):
+        from unittest.mock import AsyncMock
+
+        api, connection = self._make_api()
+        connection.wait_synchronized = AsyncMock(
+            side_effect=TimeoutError("simulated synchronization timeout")
+        )
+
+        result = await self._execute(api)
+
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn(
+            "TimeoutError: simulated synchronization timeout",
+            result["reason"],
+        )
+        connection.wait_synchronized.assert_awaited_once_with(
+            timeout_in_seconds=30
+        )
+        connection.close.assert_awaited_once()
+        api.close.assert_called_once()
+
+    async def test_cancellation_releases_lock_and_cleans_up_session(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        from backend.account_execution_lock import (
+            acquire_account_execution_lock,
+            release_account_execution_lock,
+        )
+
+        api, connection = self._make_api()
+        started = asyncio.Event()
+
+        async def blocked_information():
+            started.set()
+            await asyncio.Event().wait()
+
+        connection.get_account_information = AsyncMock(
+            side_effect=blocked_information
+        )
+        account_id = "test-account-demo-cancel-lifecycle"
+
+        with (
+            patch(
+                "backend.demo_executor.load_config",
+                return_value=self._config(),
+            ),
+            patch(
+                "backend.metaapi_session.MetaApi", return_value=api
+            ),
+            patch.dict("os.environ", {
+                "METAAPI_TOKEN": "test-token",
+                "METAAPI_ACCOUNT_ID": account_id,
+            }),
+            patch(
+                "backend.demo_executor.submit_signal_once",
+                new_callable=AsyncMock,
+            ) as submit,
+        ):
+            task = asyncio.create_task(
+                execute_demo_signal(
+                    {
+                        "signal": "BUY",
+                        "stop_loss": 4190.0,
+                        "take_profit": 4220.0,
+                    },
+                    "test-session-cancellation",
+                    datetime.now(timezone.utc).isoformat(),
+                    manual_confirmation=True,
+                )
+            )
+            await asyncio.wait_for(started.wait(), timeout=2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        lock_file = await asyncio.wait_for(
+            acquire_account_execution_lock(account_id), timeout=2
+        )
+        await release_account_execution_lock(lock_file)
+
+        submit.assert_not_awaited()
+        connection.close.assert_awaited_once()
+        api.close.assert_called_once()

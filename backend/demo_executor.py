@@ -11,11 +11,11 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
-from metaapi_cloud_sdk import MetaApi
 from backend.account_execution_lock import (
     acquire_account_execution_lock,
     release_account_execution_lock,
 )
+from backend.metaapi_session import MetaApiSession
 from backend.submission_boundary import submit_signal_once
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -375,16 +375,18 @@ async def execute_demo_signal(signal, candle_id, candle_time, manual_confirmatio
     if not token or not account_id:
         return {"status": "blocked", "reason": "MetaApi credentials are missing."}
 
-    api = MetaApi(token)
+    session = MetaApiSession(token, account_id, close_timeout=5)
     connection = None
     execution_lock_file = None
     submission_boundary_entered = False
+    session_entered = False
+    session_exc_info = (None, None, None)
 
     try:
-        account = await api.metatrader_account_api.get_account(account_id)
-        connection = account.get_rpc_connection()
-        await connection.connect()
-        await connection.wait_synchronized(timeout_in_seconds=30)
+        await session.__aenter__()
+        session_entered = True
+        connection = session.connection
+        await session.connect(synchronization_timeout=30)
 
         # Serialize account checks and any subsequent submission.
         execution_lock_file = await acquire_account_execution_lock(
@@ -666,24 +668,21 @@ async def execute_demo_signal(signal, candle_id, candle_time, manual_confirmatio
             "automatic_retry": False,
             "automatic_order_submitted": False,
         }
+    except BaseException as exc:
+        session_exc_info = (type(exc), exc, exc.__traceback__)
+        raise
 
     finally:
-        if execution_lock_file is not None:
-            try:
-                await release_account_execution_lock(execution_lock_file)
-            except Exception:
-                # Do not mask the execution result with a cleanup exception.
-                logging.getLogger(__name__).warning(
-                    "Failed to release account execution lock during cleanup.",
-                    exc_info=True,
-                )
-
-        if connection is not None:
-            try:
-                await connection.close()
-            except Exception:
-                logging.getLogger(__name__).warning(
-                    "Failed to close MetaApi connection during cleanup.",
-                    exc_info=True,
-                )
-        api.close()
+        try:
+            if execution_lock_file is not None:
+                try:
+                    await release_account_execution_lock(execution_lock_file)
+                except Exception:
+                    # Do not mask the execution result with a cleanup exception.
+                    logging.getLogger(__name__).warning(
+                        "Failed to release account execution lock during cleanup.",
+                        exc_info=True,
+                    )
+        finally:
+            if session_entered:
+                await session.__aexit__(*session_exc_info)

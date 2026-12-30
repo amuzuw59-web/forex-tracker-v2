@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pandas as pd
 from dotenv import load_dotenv
-from metaapi_cloud_sdk import MetaApi
+
+from backend.metaapi_session import MetaApiSession
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -51,25 +52,20 @@ async def fetch_candles():
     candle_count = int(market.get("candle_count", 100))
 
     total_started = time.monotonic()
-    api = MetaApi(token)
-    connection = None
+    session = MetaApiSession(token, account_id, close_timeout=5)
+    session_entered = False
+    session_exc_info = (None, None, None)
 
     try:
         stage_started = time.monotonic()
-        account = await asyncio.wait_for(
-            api.metatrader_account_api.get_account(account_id), timeout=8
-        )
+        await asyncio.wait_for(session.__aenter__(), timeout=8)
+        session_entered = True
         print(f"[TIMING] get_account: {time.monotonic() - stage_started:.2f}s", flush=True)
-        connection = account.get_rpc_connection()
+        account = session.account
 
         stage_started = time.monotonic()
-        await asyncio.wait_for(connection.connect(), timeout=8)
-        print(f"[TIMING] connect: {time.monotonic() - stage_started:.2f}s", flush=True)
-        stage_started = time.monotonic()
-        await asyncio.wait_for(
-            connection.wait_synchronized(timeout_in_seconds=12), timeout=12
-        )
-        print(f"[TIMING] synchronization: {time.monotonic() - stage_started:.2f}s", flush=True)
+        await session.connect(timeout=8, synchronization_timeout=12)
+        print(f"[TIMING] connect/synchronization: {time.monotonic() - stage_started:.2f}s", flush=True)
 
         stage_started = time.monotonic()
         candles = await asyncio.wait_for(
@@ -166,31 +162,12 @@ async def fetch_candles():
         print(f"[TIMING] total data provider: {time.monotonic() - total_started:.2f}s", flush=True)
         return symbol, timeframe, df
 
+    except BaseException as exc:
+        session_exc_info = (type(exc), exc, exc.__traceback__)
+        raise
     finally:
-        if connection is not None:
-            try:
-                print("[CLEANUP] Closing RPC connection...", flush=True)
-                await asyncio.wait_for(connection.close(), timeout=5)
-                print("[CLEANUP] RPC connection closed.", flush=True)
-            except Exception as exc:
-                print(f"[CLEANUP] RPC close failed/timed out: {exc!r}", flush=True)
-
-        try:
-            print("[CLEANUP] Stopping MetaApi background jobs...", flush=True)
-            if hasattr(api, "_latency_monitor"):
-                api._metaapi_websocket_client.remove_latency_listener(
-                    api._latency_monitor
-                )
-            api._metaapi_websocket_client.stop()
-            api._terminal_hash_manager._stop()
-
-            print("[CLEANUP] Closing WebSocket client...", flush=True)
-            await asyncio.wait_for(
-                api._metaapi_websocket_client.close(), timeout=5
-            )
-            print("[CLEANUP] WebSocket client closed.", flush=True)
-        except Exception as exc:
-            print(f"[CLEANUP] MetaApi shutdown failed/timed out: {exc!r}", flush=True)
+        if session_entered:
+            await session.__aexit__(*session_exc_info)
 
 def get_candles():
     """Synchronous wrapper for scripts and Flask routes."""

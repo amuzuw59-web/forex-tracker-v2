@@ -75,8 +75,8 @@ class TestRiskInspectionTimestamps(unittest.IsolatedAsyncioTestCase):
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
 
-        self.api_patch = patch.object(
-            risk_inspection, "MetaApi", return_value=self.api
+        self.api_patch = patch(
+            "backend.metaapi_session.MetaApi", return_value=self.api
         )
         self.api_patch.start()
         self.addCleanup(self.api_patch.stop)
@@ -150,6 +150,51 @@ class TestRiskInspectionTimestamps(unittest.IsolatedAsyncioTestCase):
             await self.inspect_quietly()
 
         account.get_rpc_connection.assert_not_called()
+        self.connection.connect.assert_not_awaited()
+        self.connection.close.assert_not_awaited()
+        self.api.close.assert_called_once()
+
+    async def test_rpc_connection_is_created_after_wait_connected(self):
+        account = self.api.metatrader_account_api.get_account.return_value
+        call_order = []
+
+        async def record_wait_connected():
+            call_order.append("wait_connected")
+
+        def record_get_rpc_connection():
+            call_order.append("get_rpc_connection")
+            return self.connection
+
+        account.wait_connected = AsyncMock(side_effect=record_wait_connected)
+        account.get_rpc_connection = MagicMock(
+            side_effect=record_get_rpc_connection
+        )
+
+        await self.inspect_quietly()
+
+        self.assertEqual(
+            call_order,
+            ["wait_connected", "get_rpc_connection"],
+        )
+        self.connection.connect.assert_awaited_once()
+        self.connection.wait_synchronized.assert_awaited_once_with(
+            timeout_in_seconds=30
+        )
+        self.connection.close.assert_awaited_once()
+        self.api.close.assert_called_once()
+
+    async def test_rpc_connection_creation_failure_closes_api(self):
+        account = self.api.metatrader_account_api.get_account.return_value
+        account.get_rpc_connection.side_effect = RuntimeError(
+            "rpc creation failed"
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "rpc creation failed"):
+            await self.inspect_quietly()
+
+        account.get_rpc_connection.assert_called_once()
+        self.connection.connect.assert_not_awaited()
+        self.connection.close.assert_not_awaited()
         self.api.close.assert_called_once()
 
     async def test_synchronization_failure_closes_connection_and_api(self):
@@ -209,6 +254,62 @@ class TestRiskInspectionTimestamps(unittest.IsolatedAsyncioTestCase):
             "Margin check: insufficient free margin.",
             output.getvalue(),
         )
+
+    async def test_cleanup_failure_preserves_successful_inspection(self):
+        self.connection.close = AsyncMock(
+            side_effect=RuntimeError("connection cleanup failed")
+        )
+        self.api.close = MagicMock(
+            side_effect=RuntimeError("api cleanup failed")
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            await risk_inspection.inspect_risk_data()
+
+        self.assertIn(
+            "AUTOMATIC ORDER AUTHORIZATION: DENIED",
+            output.getvalue(),
+        )
+        self.connection.close.assert_awaited_once()
+        self.api.close.assert_called_once()
+
+    async def test_cleanup_failure_preserves_operation_exception(self):
+        self.connection.get_account_information = AsyncMock(
+            side_effect=RuntimeError("account info failed")
+        )
+        self.connection.close = AsyncMock(
+            side_effect=RuntimeError("connection cleanup failed")
+        )
+        self.api.close = MagicMock(
+            side_effect=RuntimeError("api cleanup failed")
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "account info failed"):
+            await self.inspect_quietly()
+
+        self.connection.close.assert_awaited_once()
+        self.api.close.assert_called_once()
+
+    async def test_cancellation_closes_connection_and_api(self):
+        started = asyncio.Event()
+
+        async def blocked_information():
+            started.set()
+            await asyncio.Event().wait()
+
+        self.connection.get_account_information = AsyncMock(
+            side_effect=blocked_information
+        )
+
+        task = asyncio.create_task(self.inspect_quietly())
+        await asyncio.wait_for(started.wait(), timeout=2)
+        task.cancel()
+
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+        self.connection.close.assert_awaited_once()
+        self.api.close.assert_called_once()
 
 
 if __name__ == "__main__":

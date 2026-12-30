@@ -13,8 +13,9 @@ from pathlib import Path
 from typing import TypeGuard
 
 from dotenv import load_dotenv
-from metaapi_cloud_sdk import MetaApi
 from metaapi_cloud_sdk.metaapi.models import MarginOrder
+
+from backend.metaapi_session import MetaApiSession
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = BASE_DIR / "backend" / "config.json"
@@ -53,19 +54,26 @@ async def inspect_risk_data():
         )
 
     symbol = configured_symbol()
-    api = MetaApi(token)
-    connection = None
+    session = MetaApiSession(
+        token,
+        account_id,
+        close_timeout=5,
+        create_connection_on_enter=False,
+    )
+    session_entered = False
+    session_exc_info = (None, None, None)
 
     try:
-        account = await api.metatrader_account_api.get_account(account_id)
+        await session.__aenter__()
+        session_entered = True
+        account = session.account
 
-        # Wait for MetaApi to confirm broker connectivity before RPC requests.
+        # Wait for MetaApi to confirm broker connectivity before creating the
+        # RPC connection and issuing RPC requests.
         await account.wait_connected()
+        connection = session.create_connection()
 
-        connection = account.get_rpc_connection()
-
-        await connection.connect()
-        await connection.wait_synchronized(timeout_in_seconds=30)
+        await session.connect(synchronization_timeout=30)
 
         info = await connection.get_account_information()
         quote = await connection.get_symbol_price(symbol)
@@ -235,14 +243,12 @@ async def inspect_risk_data():
         print("Tick-value units and monetary risk remain unverified.")
         print("No orders were submitted.")
 
+    except BaseException as exc:
+        session_exc_info = (type(exc), exc, exc.__traceback__)
+        raise
     finally:
-        if connection is not None:
-            try:
-                await connection.close()
-            except Exception as exc:
-                print("Connection cleanup warning:", type(exc).__name__)
-
-        api.close()
+        if session_entered:
+            await session.__aexit__(*session_exc_info)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,5 @@
+import asyncio
+import os
 import unittest
 import tempfile
 from pathlib import Path
@@ -211,9 +213,8 @@ class TestStagedCollection(unittest.IsolatedAsyncioTestCase):
                     "METAAPI_ACCOUNT_ID": "test-account",
                 },
             ):
-                with patch.object(
-                    market_data,
-                    "MetaApi",
+                with patch(
+                    "backend.metaapi_session.MetaApi",
                     side_effect=RuntimeError("simulated SDK initialization failure"),
                 ):
                     with self.assertRaisesRegex(
@@ -239,6 +240,47 @@ class TestStagedCollection(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(manifest["completed_datasets"], 0)
             self.assertEqual(manifest["expected_datasets"], 20)
 
+    async def test_invalid_credentials_preserve_incomplete_manifest(self):
+        from unittest.mock import patch
+        import json
+        from backend.ai import market_data
+
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(
+                os.environ,
+                {
+                    "METAAPI_TOKEN": "   ",
+                    "METAAPI_ACCOUNT_ID": "   ",
+                },
+            ):
+                with patch(
+                    "backend.metaapi_session.MetaApi"
+                ) as metaapi_class:
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        "non-empty MetaApi token",
+                    ):
+                        await market_data.collect_all(
+                            candle_count=60,
+                            output_dir=directory,
+                        )
+                    metaapi_class.assert_not_called()
+
+            root = Path(directory)
+            self.assertEqual(list(root.glob("run-*")), [])
+
+            partial_runs = list(root.glob(".*.partial"))
+            self.assertEqual(len(partial_runs), 1)
+
+            manifest_path = partial_runs[0] / "manifest.json"
+            self.assertTrue(manifest_path.is_file())
+
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["status"], "incomplete")
+            self.assertEqual(manifest["error_type"], "ValueError")
+            self.assertEqual(manifest["completed_datasets"], 0)
+            self.assertEqual(manifest["expected_datasets"], 20)
+
 
     def make_environment(self):
         import os
@@ -257,6 +299,7 @@ class TestStagedCollection(unittest.IsolatedAsyncioTestCase):
 
         api = MagicMock()
         api.metatrader_account_api = account_api
+        api.close = MagicMock()
 
         return connection, api, patch.dict(
             os.environ,
@@ -292,7 +335,9 @@ class TestStagedCollection(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             with environment:
-                with patch.object(market_data, "MetaApi", return_value=api):
+                with patch(
+                    "backend.metaapi_session.MetaApi", return_value=api
+                ):
                     with patch.object(
                         market_data,
                         "fetch_symbol_timeframe",
@@ -305,7 +350,12 @@ class TestStagedCollection(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(len(results), 20)
             self.assertEqual(fetch.await_count, 20)
+            connection.connect.assert_awaited_once()
+            connection.wait_synchronized.assert_awaited_once_with(
+                timeout_in_seconds=15
+            )
             connection.close.assert_awaited_once()
+            api.close.assert_called_once()
 
             root = Path(directory)
             final_runs = list(root.glob("run-*"))
@@ -344,7 +394,9 @@ class TestStagedCollection(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             with environment:
-                with patch.object(market_data, "MetaApi", return_value=api):
+                with patch(
+                    "backend.metaapi_session.MetaApi", return_value=api
+                ):
                     with patch.object(
                         market_data,
                         "fetch_symbol_timeframe",
@@ -360,6 +412,7 @@ class TestStagedCollection(unittest.IsolatedAsyncioTestCase):
                             )
 
             connection.close.assert_awaited_once()
+            api.close.assert_called_once()
 
             root = Path(directory)
             self.assertEqual(list(root.glob("run-*")), [])
@@ -379,6 +432,149 @@ class TestStagedCollection(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(manifest["expected_datasets"], 20)
             self.assertEqual(manifest["completed_datasets"], 3)
             self.assertEqual(len(list(partial_dir.glob("*.csv"))), 3)
+
+    async def test_cleanup_failure_preserves_published_collection(self):
+        from unittest.mock import MagicMock, patch
+        from backend.ai import market_data
+
+        connection, api, environment = self.make_environment()
+        connection.close = AsyncMock(
+            side_effect=RuntimeError("connection cleanup failed")
+        )
+        api.close = MagicMock(
+            side_effect=RuntimeError("api cleanup failed")
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            with environment:
+                with patch(
+                    "backend.metaapi_session.MetaApi", return_value=api
+                ):
+                    with patch.object(
+                        market_data,
+                        "fetch_symbol_timeframe",
+                        new=AsyncMock(return_value=self.make_dataframe()),
+                    ):
+                        results = await market_data.collect_all(
+                            candle_count=60,
+                            output_dir=directory,
+                        )
+
+            self.assertEqual(len(results), 20)
+            connection.close.assert_awaited_once()
+            api.close.assert_called_once()
+            self.assertEqual(len(list(Path(directory).glob("run-*"))), 1)
+
+    async def test_cleanup_failure_preserves_collection_error(self):
+        from unittest.mock import MagicMock, patch
+        import json
+        from backend.ai import market_data
+
+        connection, api, environment = self.make_environment()
+        connection.close = AsyncMock(
+            side_effect=RuntimeError("connection cleanup failed")
+        )
+        api.close = MagicMock(
+            side_effect=RuntimeError("api cleanup failed")
+        )
+
+        async def fail_fetch(*args, **kwargs):
+            raise RuntimeError("Simulated fetch failure")
+
+        with tempfile.TemporaryDirectory() as directory:
+            with environment:
+                with patch(
+                    "backend.metaapi_session.MetaApi", return_value=api
+                ):
+                    with patch.object(
+                        market_data,
+                        "fetch_symbol_timeframe",
+                        new=AsyncMock(side_effect=fail_fetch),
+                    ):
+                        with self.assertRaisesRegex(
+                            RuntimeError, "Simulated fetch failure"
+                        ):
+                            await market_data.collect_all(
+                                candle_count=60,
+                                output_dir=directory,
+                            )
+
+            connection.close.assert_awaited_once()
+            api.close.assert_called_once()
+            partial_runs = list(Path(directory).glob(".*.partial"))
+            self.assertEqual(len(partial_runs), 1)
+            manifest = json.loads(
+                (partial_runs[0] / "manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(manifest["status"], "incomplete")
+
+    async def test_connection_timeout_cleans_up_session(self):
+        from unittest.mock import patch
+        import json
+        from backend.ai import market_data
+
+        connection, api, environment = self.make_environment()
+        connection.connect = AsyncMock(
+            side_effect=TimeoutError("simulated connect timeout")
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            with environment:
+                with patch(
+                    "backend.metaapi_session.MetaApi", return_value=api
+                ):
+                    with self.assertRaisesRegex(
+                        TimeoutError, "simulated connect timeout"
+                    ):
+                        await market_data.collect_all(
+                            candle_count=60,
+                            output_dir=directory,
+                        )
+
+            connection.close.assert_awaited_once()
+            api.close.assert_called_once()
+            partial_runs = list(Path(directory).glob(".*.partial"))
+            self.assertEqual(len(partial_runs), 1)
+            manifest = json.loads(
+                (partial_runs[0] / "manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(manifest["status"], "incomplete")
+
+    async def test_cancellation_cleans_up_session(self):
+        from unittest.mock import patch
+        from backend.ai import market_data
+
+        connection, api, environment = self.make_environment()
+        started = asyncio.Event()
+
+        async def blocked_fetch(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        with tempfile.TemporaryDirectory() as directory:
+            with environment:
+                with patch(
+                    "backend.metaapi_session.MetaApi", return_value=api
+                ):
+                    with patch.object(
+                        market_data,
+                        "fetch_symbol_timeframe",
+                        new=AsyncMock(side_effect=blocked_fetch),
+                    ):
+                        task = asyncio.create_task(
+                            market_data.collect_all(
+                                candle_count=60,
+                                output_dir=directory,
+                            )
+                        )
+                        await asyncio.wait_for(started.wait(), timeout=2)
+                        task.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+
+            connection.close.assert_awaited_once()
+            api.close.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
